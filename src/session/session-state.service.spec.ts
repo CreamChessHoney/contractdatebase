@@ -1,40 +1,38 @@
 import type { SessionState } from '../generated/prisma/client';
-import { CHAT_OPEN_STATES, SessionStateService } from './session-state.service';
+import { SessionStateService } from './session-state.service';
 
 describe('SessionStateService', () => {
   const service = new SessionStateService();
 
-  const ALL_STATES: SessionState[] = [
-    'PRE_CHAT',
-    'MATCHED',
-    'ACTIVE_DATE',
-    'NO_SHOW',
-    'ENDING_PROMPT',
-    'EXTENDED',
-    'CLOSED',
-  ];
+  /**
+   * 명시 테이블 — 구현의 CHAT_OPEN_STATES와 독립적으로 정답을 고정한다.
+   * satisfies로 모든 SessionState를 커버하므로 새 상태가 추가되면
+   * 여기서 정책 결정을 강제한다.
+   */
+  const EXPECTED = {
+    PRE_CHAT: true,
+    MATCHED: true,
+    ACTIVE_DATE: true,
+    NO_SHOW: false,
+    ENDING_PROMPT: false,
+    EXTENDED: true,
+    CLOSED: false,
+  } satisfies Record<SessionState, boolean>;
 
   describe('canSendMessage', () => {
-    it.each(ALL_STATES)('%s → %s', (state) => {
-      expect(service.canSendMessage(state)).toBe(
-        CHAT_OPEN_STATES.includes(state),
-      );
-    });
-
-    it('PRE_CHAT/MATCHED/ACTIVE_DATE/EXTENDED만 허용', () => {
-      expect(service.canSendMessage('PRE_CHAT')).toBe(true);
-      expect(service.canSendMessage('MATCHED')).toBe(true);
-      expect(service.canSendMessage('ACTIVE_DATE')).toBe(true);
-      expect(service.canSendMessage('EXTENDED')).toBe(true);
-      expect(service.canSendMessage('NO_SHOW')).toBe(false);
-      expect(service.canSendMessage('ENDING_PROMPT')).toBe(false);
-      expect(service.canSendMessage('CLOSED')).toBe(false);
-    });
+    it.each(Object.entries(EXPECTED) as [SessionState, boolean][])(
+      'canSendMessage(%s) === %s',
+      (state, expected) => {
+        expect(service.canSendMessage(state)).toBe(expected);
+      },
+    );
   });
 
   describe('transition', () => {
-    it('미구현 — NotImplementedException', () => {
-      expect(() => service.transition(1n, 'CONFIRM')).toThrow('issue #27');
+    it('미구현 — rejected promise로 NotImplementedException', async () => {
+      await expect(service.transition(1n, 'CONFIRM')).rejects.toThrow(
+        'issue #27',
+      );
     });
   });
 });

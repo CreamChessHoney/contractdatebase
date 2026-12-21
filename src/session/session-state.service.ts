@@ -35,6 +35,11 @@ export const CHAT_OPEN_STATES: readonly SessionState[] = [
  *   ENDING_PROMPT --EXTENSION_DECLINED> CLOSED
  *   ENDING_PROMPT --VOTE_TIMEOUT----> CLOSED
  *
+ * EXTENDED는 현재 전이표의 종착점이다 — ERD 명세상 EXTENDED 이후의
+ * 전이가 정의돼 있지 않다. 연장 세션의 종료 시점(만료 재전이 or 수동 종료)은
+ * 별도 정책 확정이 필요하며, 그 전까지 이 서비스는 EXTENDED를
+ * terminal state로 취급한다 (#27/#34 구현자 주의).
+ *
  * 전이 시 부수효과(계약서 발급, 채팅 잠금, 점수 반영 훅)도 이 서비스가 담당.
  * check-in/vote 엔드포인트(issue #29)와 지연 큐 잡(issue #34)은
  * transition()만 호출하면 되도록 시그니처를 먼저 고정한다.
@@ -55,8 +60,10 @@ export class SessionStateService {
     void roomId;
     void trigger;
     void tx;
-    throw new NotImplementedException(
-      '세션 상태 머신은 issue #27에서 구현됩니다',
+    // Promise 계약이므로 rejected promise를 반환해야 한다 — 동기 throw는
+    // 호출자의 .catch()를 우회한다
+    return Promise.reject(
+      new NotImplementedException('세션 상태 머신은 issue #27에서 구현됩니다'),
     );
   }
 
