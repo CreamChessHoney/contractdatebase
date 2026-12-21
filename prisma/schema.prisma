@@ -1,0 +1,224 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "mysql"
+}
+
+enum Gender {
+  M
+  F
+}
+
+enum Track {
+  HIGH_SCHOOL
+  ADULT
+}
+
+enum AdultRole {
+  UNIV
+  WORKER
+  ETC
+}
+
+enum Region {
+  JAMSIL
+  SEONGSU
+  HONGDAE
+  GANGNAM
+  ETC
+}
+
+enum SkinshipRule {
+  NONE
+  LIGHT_ARM
+}
+
+enum CallingRule {
+  CASUAL
+  POLITE
+}
+
+enum TicketStatus {
+  OPEN
+  MATCHED
+  CANCELED
+}
+
+enum ApplicationStatus {
+  PENDING
+  CHATTING
+  CONFIRMED
+  CLOSED
+}
+
+enum SessionState {
+  PRE_CHAT
+  MATCHED
+  ACTIVE_DATE
+  NO_SHOW
+  ENDING_PROMPT
+  EXTENDED
+  CLOSED
+}
+
+enum Vote {
+  NONE
+  END
+  EXTEND
+}
+
+enum MsgType {
+  TEXT
+  SYSTEM
+  CONTRACT
+}
+
+enum LedgerAction {
+  DEPOSIT
+  REFUND
+  REWARD
+}
+
+model User {
+  id           BigInt    @id @default(autoincrement())
+  kakaoId      String    @unique @map("kakao_id") @db.VarChar(64)
+  nickname     String    @db.VarChar(30)
+  gender       Gender
+  birthyear    String?   @db.VarChar(4)
+  birthday     String?   @db.VarChar(4)
+  ageRange     String?   @map("age_range") @db.VarChar(16)
+  track        Track
+  adultRole    AdultRole? @map("adult_role")
+  isVerified   Boolean   @default(false) @map("is_verified")
+  mannerScore  Decimal   @default(36.5) @map("manner_score") @db.Decimal(3, 1)
+  noShowCount  Int       @default(0) @map("no_show_count")
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  tickets          Ticket[]      @relation("TicketHost")
+  applications     Application[] @relation("ApplicationGuest")
+  chatRoomsAsHost  ChatRoom[]    @relation("ChatRoomHost")
+  chatRoomsAsGuest ChatRoom[]    @relation("ChatRoomGuest")
+  chatMessages     ChatMessage[] @relation("MessageSender")
+  reportsFiled     Report[]      @relation("ReportReporter")
+  reportsReceived  Report[]      @relation("ReportTarget")
+  ledgerEntries    Ledger[]
+
+  @@map("users")
+}
+
+model Ticket {
+  id           BigInt       @id @default(autoincrement())
+  hostId       BigInt       @map("host_id")
+  track        Track
+  region       Region
+  placeName    String       @map("place_name") @db.VarChar(30)
+  eventDate    DateTime     @map("event_date") @db.Date
+  timeRange    String       @map("time_range") @db.VarChar(20)
+  story        String       @db.VarChar(100)
+  costLabel    String       @map("cost_label") @db.VarChar(20)
+  skinshipRule SkinshipRule @map("skinship_rule")
+  callingRule  CallingRule  @map("calling_rule")
+  isUrgent     Boolean      @default(false) @map("is_urgent")
+  preQuestions Json         @map("pre_questions")
+  status       TicketStatus @default(OPEN)
+  createdAt    DateTime     @default(now()) @map("created_at")
+
+  host         User          @relation("TicketHost", fields: [hostId], references: [id])
+  applications Application[]
+  chatRooms    ChatRoom[]
+
+  @@index([track, status])
+  @@map("tickets")
+}
+
+model Application {
+  id        BigInt            @id @default(autoincrement())
+  ticketId  BigInt            @map("ticket_id")
+  guestId   BigInt            @map("guest_id")
+  answers   Json
+  message   String            @db.VarChar(60)
+  status    ApplicationStatus @default(PENDING)
+  createdAt DateTime          @default(now()) @map("created_at")
+
+  ticket   Ticket    @relation(fields: [ticketId], references: [id])
+  guest    User      @relation("ApplicationGuest", fields: [guestId], references: [id])
+  chatRoom ChatRoom?
+
+  @@index([ticketId, status])
+  @@index([guestId])
+  @@map("applications")
+}
+
+model ChatRoom {
+  id            BigInt       @id @default(autoincrement())
+  applicationId BigInt       @unique @map("application_id")
+  ticketId      BigInt       @map("ticket_id")
+  hostId        BigInt       @map("host_id")
+  guestId       BigInt       @map("guest_id")
+  contractCode  String?      @map("contract_code") @db.VarChar(20)
+  sessionState  SessionState @default(PRE_CHAT) @map("session_state")
+  checkedInAt   DateTime?    @map("checked_in_at")
+  expiresAt     DateTime?    @map("expires_at")
+  hostVote      Vote         @default(NONE) @map("host_vote")
+  guestVote     Vote         @default(NONE) @map("guest_vote")
+
+  application Application   @relation(fields: [applicationId], references: [id])
+  ticket      Ticket        @relation(fields: [ticketId], references: [id])
+  host        User          @relation("ChatRoomHost", fields: [hostId], references: [id])
+  guest       User          @relation("ChatRoomGuest", fields: [guestId], references: [id])
+  messages    ChatMessage[]
+  reports     Report[]
+  ledger      Ledger[]
+
+  @@index([ticketId, sessionState])
+  @@map("chat_rooms")
+}
+
+model ChatMessage {
+  id        BigInt   @id @default(autoincrement())
+  roomId    BigInt   @map("room_id")
+  senderId  BigInt?  @map("sender_id")
+  msgType   MsgType  @map("msg_type")
+  content   String   @db.Text
+  createdAt DateTime @default(now()) @map("created_at")
+
+  room   ChatRoom @relation(fields: [roomId], references: [id])
+  sender User?    @relation("MessageSender", fields: [senderId], references: [id])
+
+  @@index([roomId, createdAt])
+  @@map("chat_messages")
+}
+
+model Report {
+  id         BigInt    @id @default(autoincrement())
+  reporterId BigInt    @map("reporter_id")
+  targetId   BigInt    @map("target_id")
+  roomId     BigInt    @map("room_id")
+  reason     String    @db.VarChar(255)
+  handledAt  DateTime? @map("handled_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  reporter User     @relation("ReportReporter", fields: [reporterId], references: [id])
+  target   User     @relation("ReportTarget", fields: [targetId], references: [id])
+  room     ChatRoom @relation(fields: [roomId], references: [id])
+
+  @@map("reports")
+}
+
+model Ledger {
+  id             BigInt       @id @default(autoincrement())
+  sessionId      BigInt       @map("session_id")
+  userId         BigInt       @map("user_id")
+  action         LedgerAction
+  amount         Decimal      @db.Decimal(12, 0)
+  idempotencyKey String       @unique @map("idempotency_key") @db.VarChar(64)
+  createdAt      DateTime     @default(now()) @map("created_at")
+
+  session ChatRoom @relation(fields: [sessionId], references: [id])
+  user    User     @relation(fields: [userId], references: [id])
+
+  @@map("ledger")
+}
