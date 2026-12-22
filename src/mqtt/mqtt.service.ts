@@ -46,7 +46,19 @@ export class MqttService {
    * 메시지를 세션 구독자에게 브로드캐스트한다. DB 커밋 이후에만 호출할 것.
    * best-effort — reject돼도 메시지는 저장된 상태로 유지한다.
    */
-  publish(payload: ChatMessagePayload): Promise<void> {
+  publish(roomId: string | bigint, payload: ChatMessagePayload): Promise<void>;
+  publish(payload: ChatMessagePayload): Promise<void>;
+  publish(
+    room: string | bigint | ChatMessagePayload,
+    data?: ChatMessagePayload,
+  ) {
+    const payload = typeof room === 'object' ? room : data;
+    if (
+      !payload ||
+      (typeof room !== 'object' && String(room) !== payload.roomId)
+    ) {
+      return Promise.reject(new Error('Room mismatch'));
+    }
     // TODO(#25): mqtt 브로커 연결 + QoS 1 publish + 클라이언트 직접 publish 차단(ACL)
     this.logger.debug(
       `[stub] publish ${this.topicFor(payload.roomId)} ` +
