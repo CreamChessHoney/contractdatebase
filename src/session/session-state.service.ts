@@ -38,6 +38,8 @@ function canCheckIn(room: ChatRoom, now: Date) {
   return (
     room.sessionState === 'MATCHED' &&
     room.dueAt &&
+    room.expiresAt &&
+    room.dueAt < room.expiresAt &&
     now < room.dueAt &&
     now.getTime() >= room.dueAt.getTime() - CHECK_IN_WINDOW
   );
@@ -53,7 +55,14 @@ function validate(room: ChatRoom, trigger: SessionTrigger, now: Date) {
   const agreed = room.hostVote === 'EXTEND' && room.guestVote === 'EXTEND';
   switch (trigger) {
     case 'CHECK_IN':
-      if (canCheckIn(room, now) && room.hostCheckedAt && room.guestCheckedAt)
+      // Both arrivals use the same clock boundary, even after a row lock wait.
+      if (
+        room.hostCheckedAt &&
+        room.guestCheckedAt &&
+        canCheckIn(room, room.hostCheckedAt) &&
+        canCheckIn(room, room.guestCheckedAt) &&
+        now < room.expiresAt
+      )
         return;
       break;
     case 'CHECKIN_TIMEOUT':
@@ -63,7 +72,9 @@ function validate(room: ChatRoom, trigger: SessionTrigger, now: Date) {
       if (due && room.expiresAt <= now) return;
       break;
     case 'VOTE_TIMEOUT':
-      if (due && !agreed) return;
+      // An agreement must be committed together with the transition before
+      // the deadline. Old prompt rows have no timestamps proving a timely vote.
+      if (due) return;
       break;
     case 'EXTENSION_AGREED':
       if (!due && agreed) return;
@@ -88,14 +99,14 @@ export class SessionStateService {
 
   /** #29의 사용자 API에서 호출. 상대가 이미 도착한 경우에만 방 전체 체크인을 완료한다. */
   async checkIn(id: bigint, userId: bigint): Promise<SessionState> {
+    const receivedAt = new Date();
     const state = await this.db.$transaction(
       async (tx) => {
         const room = await tx.chatRoom.findUnique({ where: { id } });
         if (!room) throw new NotFoundException();
         if (userId !== room.hostId && userId !== room.guestId)
           throw new ForbiddenException();
-        const now = new Date();
-        if (!canCheckIn(room, now))
+        if (!canCheckIn(room, receivedAt))
           throw new ConflictException('체크인 가능 시간이 아닙니다');
         const field =
           userId === room.hostId ? 'hostCheckedAt' : 'guestCheckedAt';
@@ -104,9 +115,10 @@ export class SessionStateService {
             id,
             sessionState: 'MATCHED',
             dueAt: room.dueAt,
+            expiresAt: room.expiresAt,
             [field]: null,
           },
-          data: { [field]: now },
+          data: { [field]: receivedAt },
         });
         if (!changed.count)
           throw new ConflictException('이미 처리된 체크인입니다');
@@ -156,7 +168,9 @@ export class SessionStateService {
       data.expiresAt = schedule.expiresAt;
       data.dueAt = schedule.dueAt;
     } else if (trigger === 'CHECK_IN') {
-      data.checkedInAt = now;
+      data.checkedInAt = new Date(
+        Math.max(room.hostCheckedAt!.getTime(), room.guestCheckedAt!.getTime()),
+      );
       data.dueAt = room.expiresAt;
     } else if (trigger === 'EXPIRE') {
       data.dueAt = new Date(now.getTime() + VOTE_WINDOW);

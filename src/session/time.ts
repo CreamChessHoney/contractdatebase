@@ -8,6 +8,15 @@ export const VOTE_WINDOW = 30 * MINUTE;
 export const RETENTION = 7 * 24 * 60 * MINUTE;
 const END_HOUR: Record<Track, number> = { HIGH_SCHOOL: 20, ADULT: 22 };
 
+// A PRE_CHAT may be closed without ever receiving a contract expiry.
+// Return the latest event DATE whose scheduled end is past retention.
+export function lastExpiredEventDate(track: Track, now: number) {
+  const endUtc = (END_HOUR[track] - 9) * 60 * MINUTE;
+  const date = new Date(now - RETENTION - endUtc);
+  date.setUTCHours(0, 0, 0, 0);
+  return date;
+}
+
 // eventDate is a MySQL DATE. Convert the wall time at UTC+09 independently of the host TZ.
 export function times(date: Date, range: string, track: Track) {
   const match =
