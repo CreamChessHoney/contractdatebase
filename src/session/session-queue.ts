@@ -2,6 +2,7 @@ import { BeforeApplicationShutdown, Injectable, Logger } from '@nestjs/common';
 import { Queue } from 'bullmq';
 import type { ChatRoom, SessionState } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { runAt } from './time';
 
 export type TimerData = { id: string; state: SessionState; deadline: number };
 type Schedule = Pick<ChatRoom, 'id' | 'sessionState' | 'dueAt'>;
@@ -104,7 +105,7 @@ export class SessionQueue implements BeforeApplicationShutdown {
       { id: String(id), state, deadline },
       {
         jobId: `${id}-${state}-${deadline}`,
-        delay: Math.max(0, deadline - Date.now()),
+        delay: Math.max(0, runAt(state, deadline) - Date.now()),
       },
     );
   }

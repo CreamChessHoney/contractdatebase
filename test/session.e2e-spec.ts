@@ -366,11 +366,11 @@ mysql('세션 전이와 만료 처리 (MySQL + Redis)', () => {
       });
     };
     expect((await get()).sessionState).toBe('MATCHED');
-    const deadline = Date.now() + 5000;
+    const deadline = Date.now() + 12000;
     while ((await get()).sessionState === 'MATCHED' && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     expect((await get()).sessionState).toBe('NO_SHOW');
     expect((await user(room.guestId)).noShowCount).toBe(1);
-  }, 10000);
+  }, 15000);
 });

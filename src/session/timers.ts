@@ -13,7 +13,7 @@ import {
   SessionStateService,
   type SessionTrigger,
 } from './session-state.service';
-import { lastExpiredEventDate, RETENTION } from './time';
+import { lastExpiredEventDate, RETENTION, runAt } from './time';
 
 const transitions: Partial<Record<SessionState, SessionTrigger>> = {
   MATCHED: 'CHECKIN_TIMEOUT',
@@ -109,7 +109,7 @@ export class Timers implements OnModuleInit, OnModuleDestroy {
   }
 
   async run(id: bigint, state: SessionState, deadline: number) {
-    if (deadline > Date.now()) return;
+    if (runAt(state, deadline) > Date.now()) return;
     const dueAt = new Date(deadline);
     const where = { id, sessionState: state, dueAt };
     if (state === 'CLOSED') {

@@ -12,7 +12,14 @@ import type {
 import { PrismaService } from '../prisma/prisma.service';
 import { applyManner } from './manner';
 import { SessionQueue } from './session-queue';
-import { CHECK_IN_WINDOW, RETENTION, VOTE_WINDOW, times } from './time';
+import {
+  CHECK_IN_TRANSACTION,
+  CHECK_IN_WINDOW,
+  RETENTION,
+  VOTE_WINDOW,
+  runAt,
+  times,
+} from './time';
 
 export const CHAT_OPEN_STATES: readonly SessionState[] = [
   'PRE_CHAT',
@@ -66,7 +73,11 @@ function validate(room: ChatRoom, trigger: SessionTrigger, now: Date) {
         return;
       break;
     case 'CHECKIN_TIMEOUT':
-      if (due && !(room.hostCheckedAt && room.guestCheckedAt)) return;
+      if (
+        now.getTime() >= runAt('MATCHED', room.dueAt.getTime()) &&
+        !(room.hostCheckedAt && room.guestCheckedAt)
+      )
+        return;
       break;
     case 'EXPIRE':
       if (due && room.expiresAt <= now) return;
@@ -100,36 +111,32 @@ export class SessionStateService {
   /** #29의 사용자 API에서 호출. 상대가 이미 도착한 경우에만 방 전체 체크인을 완료한다. */
   async checkIn(id: bigint, userId: bigint): Promise<SessionState> {
     const receivedAt = new Date();
-    const state = await this.db.$transaction(
-      async (tx) => {
-        const room = await tx.chatRoom.findUnique({ where: { id } });
-        if (!room) throw new NotFoundException();
-        if (userId !== room.hostId && userId !== room.guestId)
-          throw new ForbiddenException();
-        if (!canCheckIn(room, receivedAt))
-          throw new ConflictException('체크인 가능 시간이 아닙니다');
-        const field =
-          userId === room.hostId ? 'hostCheckedAt' : 'guestCheckedAt';
-        const changed = await tx.chatRoom.updateMany({
-          where: {
-            id,
-            sessionState: 'MATCHED',
-            dueAt: room.dueAt,
-            expiresAt: room.expiresAt,
-            [field]: null,
-          },
-          data: { [field]: receivedAt },
-        });
-        if (!changed.count)
-          throw new ConflictException('이미 처리된 체크인입니다');
-        // Re-read after acquiring the row lock to see the other participant's concurrent check-in.
-        const current = await tx.chatRoom.findUniqueOrThrow({ where: { id } });
-        if (current.hostCheckedAt && current.guestCheckedAt)
-          return this.transition(id, 'CHECK_IN', tx);
-        return 'MATCHED' as const;
-      },
-      { isolationLevel: 'ReadCommitted' },
-    );
+    const state = await this.db.$transaction(async (tx) => {
+      const room = await tx.chatRoom.findUnique({ where: { id } });
+      if (!room) throw new NotFoundException();
+      if (userId !== room.hostId && userId !== room.guestId)
+        throw new ForbiddenException();
+      if (!canCheckIn(room, receivedAt))
+        throw new ConflictException('체크인 가능 시간이 아닙니다');
+      const field = userId === room.hostId ? 'hostCheckedAt' : 'guestCheckedAt';
+      const changed = await tx.chatRoom.updateMany({
+        where: {
+          id,
+          sessionState: 'MATCHED',
+          dueAt: room.dueAt,
+          expiresAt: room.expiresAt,
+          [field]: null,
+        },
+        data: { [field]: receivedAt },
+      });
+      if (!changed.count)
+        throw new ConflictException('이미 처리된 체크인입니다');
+      // Re-read after acquiring the row lock to see the other participant's concurrent check-in.
+      const current = await tx.chatRoom.findUniqueOrThrow({ where: { id } });
+      if (current.hostCheckedAt && current.guestCheckedAt)
+        return this.transition(id, 'CHECK_IN', tx);
+      return 'MATCHED' as const;
+    }, CHECK_IN_TRANSACTION);
     if (state === 'ACTIVE_DATE') await this.queue.schedule(id);
     return state;
   }

@@ -1,9 +1,24 @@
 import { BadRequestException } from '@nestjs/common';
-import type { Track } from '../generated/prisma/client';
+import type { SessionState, Track } from '../generated/prisma/client';
 
 const MINUTE = 60_000;
 const CHECK_IN_GRACE = 20 * MINUTE;
 export const CHECK_IN_WINDOW = 30 * MINUTE + CHECK_IN_GRACE;
+// A worker on another instance cannot see a check-in waiting for a DB
+// connection. The admission cutoff stays fixed. Allow one bounded transaction
+// to finish before applying the irreversible no-show penalty.
+export const CHECK_IN_TRANSACTION = {
+  isolationLevel: 'ReadCommitted',
+  maxWait: 2000,
+  timeout: 5000,
+} as const;
+
+export function runAt(state: SessionState, deadline: number) {
+  return state === 'MATCHED'
+    ? deadline + CHECK_IN_TRANSACTION.maxWait + CHECK_IN_TRANSACTION.timeout
+    : deadline;
+}
+
 export const VOTE_WINDOW = 30 * MINUTE;
 export const RETENTION = 7 * 24 * 60 * MINUTE;
 const END_HOUR: Record<Track, number> = { HIGH_SCHOOL: 20, ADULT: 22 };
