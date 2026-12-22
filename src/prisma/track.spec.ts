@@ -45,6 +45,18 @@ describe('인증 요청의 트랙 격리', () => {
     ).toThrow(ForbiddenException);
   });
 
+  it('조건을 붙일 수 없는 생성 시점의 관계 조회를 거절한다', () => {
+    expect(() =>
+      scope.run('ADULT', () =>
+        scopedArgs('Ticket', 'create', { include: { host: true } }),
+      ),
+    ).toThrow(ForbiddenException);
+    const args = { data: { reason: 'test' }, select: { id: true } };
+    expect(
+      scope.run('ADULT', () => scopedArgs('Report', 'create', args)),
+    ).toEqual(args);
+  });
+
   it('메시지의 발신자와 방 참여자도 같은 트랙이어야 한다', () => {
     const args = scope.run('ADULT', () =>
       scopedArgs('ChatMessage', 'findMany', {}),

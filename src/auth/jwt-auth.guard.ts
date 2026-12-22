@@ -7,9 +7,11 @@ import {
 import { JwtService } from '@nestjs/jwt';
 import { Request } from 'express';
 
+import type { Track } from '../generated/prisma/client';
+
 export interface AuthUser {
   userId: bigint;
-  track: string;
+  track: Track;
 }
 
 @Injectable()
@@ -29,6 +31,14 @@ export class JwtAuthGuard implements CanActivate {
         sub: string;
         track: string;
       }>(token);
+      if (
+        (payload.track !== 'ADULT' && payload.track !== 'HIGH_SCHOOL') ||
+        typeof payload.sub !== 'string' ||
+        !/^[1-9]\d{0,18}$/.test(payload.sub) ||
+        BigInt(payload.sub) > 9223372036854775807n
+      ) {
+        throw new UnauthorizedException();
+      }
       req.user = { userId: BigInt(payload.sub), track: payload.track };
       return true;
     } catch {

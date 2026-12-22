@@ -117,6 +117,26 @@ integration('트랙 격리 (MySQL)', () => {
     expect(await db.application.count({ where: { ticketId } })).toBe(1);
   });
 
+  it('관계 조건과 선택적 집계로도 다른 트랙의 지원서를 추론할 수 없다', async () => {
+    await scope.run('ADULT', async () => {
+      expect(
+        await db.ticket.count({
+          where: {
+            id: ticketId,
+            OR: [{ applications: { some: { guestId: student } } }],
+          },
+        }),
+      ).toBe(0);
+      const result = await db.ticket.findMany({
+        where: { id: ticketId, applications: { none: { guestId: student } } },
+        select: {
+          _count: { select: { applications: { where: { guestId: student } } } },
+        },
+      });
+      expect(result).toEqual([{ _count: { applications: 0 } }]);
+    });
+  });
+
   it('트랜잭션 및 관계 필터가 있는 목록과 집계에도 적용한다', async () => {
     await scope.run('HIGH_SCHOOL', async () =>
       db.$transaction(async (tx) => {

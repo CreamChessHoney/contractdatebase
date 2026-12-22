@@ -61,7 +61,7 @@ oneul/
                                    │
                                    ▼
               모든 인증 API에서 JwtAuthGuard → req.user.track
-              → 향후 티켓/매칭 조회 시 WHERE track = ? 강제 주입의 근거
+              → TrackInterceptor → Prisma WHERE에 요청별 track 조건 추가
 ```
 
 - `resolveTrack`: birthyear(YYYY)+birthday(MMDD) → 만 나이 ≥ 19이면 `ADULT`.
@@ -70,6 +70,14 @@ oneul/
 - 카카오 성별 미동의 시 400 — 클라이언트가 `gender`를 함께 보내도록 DTO에 열어둠.
 - `POST /api/auth/dev`: `ENABLE_DEV_AUTH=true`일 때만 노출되는 로컬 테스트용 로그인
   (카카오 키 없이 동일 upsert+JWT 경로 통과). 운영 배포 전 반드시 false.
+
+### 트랙별 조회
+
+- `JwtAuthGuard`가 사용자 ID와 트랙을 검증한다. 인증 요청에서 주입받은 `PrismaService`는 기존 WHERE에 트랙 조건을 AND로 결합한다. 서비스의 소유자·참여자 검사도 유지한다.
+- `User`와 `Ticket`은 track을 직접 비교하고 지원서·채팅·신고·원장은 관련 티켓과 사용자까지 검사한다. 목록과 건수, 중첩 select/include, 트랜잭션에도 적용된다.
+- 사용자 JWT 문맥에서는 raw SQL과 생성·upsert에 딸린 관계 조회를 거절한다. 생성할 때는 외래 키의 소유권과 트랙을 서비스에서 먼저 확인하고 관련 데이터는 별도로 읽는다. 모델이나 관계를 추가할 때 `src/prisma/track.ts`의 관계 목록과 검사 조건도 갱신한다.
+- 로그인, 별도 운영자 인증, 백그라운드 작업에는 사용자 JWT가 없다. 사용자 API에는 반드시 `JwtAuthGuard`를 적용한다.
+- 테스트는 Node 26 환경에서 확인했다. 비어 있는 `oneul_test_` 접두사의 MySQL DB로 `DATABASE_URL`을 지정하고 `JWT_SECRET` 설정 후 `npx prisma generate`, `npx prisma migrate deploy`, `npm run test:e2e -- --runInBand` 순으로 실행한다.
 
 ## DB 스키마 (7 테이블)
 
@@ -128,4 +136,3 @@ curl -X POST localhost:3000/api/auth/dev -H 'Content-Type: application/json' \
 2. 확정 트랜잭션 — CONFIRMED 전환 + 나머지 일괄 CLOSED + chat_rooms 생성
 3. 채팅 — REST 저장 → MQTT `couple/{roomId}/chat` QoS 1 발행
 4. 상태 머신 — BullMQ 지연 큐로 체크인/종료/투표 타임아웃 전이
-5. 트랙 격리 — JWT `track` 클레임 기반 쿼리 강제 주입 인터셉터
