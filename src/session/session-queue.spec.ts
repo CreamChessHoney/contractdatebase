@@ -19,7 +19,11 @@ describe('Redis 연결 전 장애 복구', () => {
   const db = {
     chatRoom: {
       findUnique: jest.fn().mockResolvedValue(room),
-      findMany: jest.fn().mockResolvedValue([room]),
+      findMany: jest
+        .fn()
+        .mockImplementation(({ where }: { where: { messages?: unknown } }) =>
+          Promise.resolve(where.messages ? [] : [room]),
+        ),
     },
   } as unknown as PrismaService;
   const add = jest.fn();

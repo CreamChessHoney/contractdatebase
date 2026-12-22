@@ -27,6 +27,7 @@ export class Timers implements OnModuleInit, OnModuleDestroy {
   private worker: Worker<TimerData>;
   private interval: NodeJS.Timeout;
   private started = false;
+  private sweeping = false;
 
   constructor(
     private readonly db: PrismaService,
@@ -47,12 +48,46 @@ export class Timers implements OnModuleInit, OnModuleDestroy {
     this.worker.on('ready', () => {
       this.started = true;
     });
-    this.interval = setInterval(() => void this.queue.recover(), 30_000);
+    void this.purgeOverdue();
+    this.interval = setInterval(() => {
+      void this.queue.recover();
+      void this.purgeOverdue();
+    }, 30_000);
   }
 
   async onModuleDestroy() {
     clearInterval(this.interval);
     await this.worker.close(!this.started || !this.queue.connected);
+  }
+
+  // A room may be closed by a separate application flow or Redis may be offline.
+  // Bound each pass, repeat the eligibility check on deletion and leave reports intact.
+  async purgeOverdue() {
+    if (this.sweeping) return;
+    this.sweeping = true;
+    try {
+      const expired = {
+        sessionState: 'CLOSED',
+        expiresAt: { lte: new Date(Date.now() - RETENTION) },
+      } as const;
+      const rooms = await this.db.chatRoom.findMany({
+        where: { ...expired, messages: { some: {} } },
+        select: { id: true },
+        orderBy: { expiresAt: 'asc' },
+        take: 100,
+      });
+      if (rooms.length)
+        await this.db.chatMessage.deleteMany({
+          where: {
+            roomId: { in: rooms.map((room) => room.id) },
+            room: expired,
+          },
+        });
+    } catch {
+      this.logger.error('만료 메시지 파기 실패. 다음 주기에 재시도합니다');
+    } finally {
+      this.sweeping = false;
+    }
   }
 
   async run(id: bigint, state: SessionState, deadline: number) {
