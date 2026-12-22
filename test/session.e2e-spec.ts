@@ -224,6 +224,26 @@ mysql('세션 전이와 만료 처리 (MySQL + Redis)', () => {
     expect((await get()).dueAt).toBeNull();
   });
 
+  it('별도 경로로 종료돼 예약이 없는 방도 7일이 지나면 파기한다', async () => {
+    const where = { roomId: room.id };
+    await db.chatMessage.create({
+      data: { ...where, msgType: 'SYSTEM', content: 'test' },
+    });
+    await update({
+      sessionState: 'EXTENDED',
+      expiresAt: fromNow(-8 * DAY),
+      dueAt: null,
+    });
+    await timers.purgeOverdue();
+    expect(await db.chatMessage.count({ where })).toBe(1);
+    await update({ sessionState: 'CLOSED', expiresAt: fromNow(-6 * DAY) });
+    await timers.purgeOverdue();
+    expect(await db.chatMessage.count({ where })).toBe(1);
+    await update({ expiresAt: fromNow(-8 * DAY) });
+    await timers.purgeOverdue();
+    expect(await db.chatMessage.count({ where })).toBe(0);
+  });
+
   it('누락된 지연 작업을 재시작 시 복원하고 Redis가 기한에 맞춰 실행한다', async () => {
     await update({
       sessionState: 'MATCHED',
