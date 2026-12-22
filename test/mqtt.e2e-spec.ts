@@ -5,6 +5,7 @@ const broker = process.env.MQTT_TEST_ROOM_PASSWORD ? describe : describe.skip;
 
 broker('Mosquitto ACL (MQTT 5)', () => {
   const url = process.env.MQTT_URL ?? 'mqtt://127.0.0.1:1883';
+  const readerUrl = process.env.MQTT_TEST_READER_URL ?? url;
   const options = {
     protocolVersion: 5,
     reconnectPeriod: 0,
@@ -14,7 +15,7 @@ broker('Mosquitto ACL (MQTT 5)', () => {
   let reader: MqttClient;
   beforeAll(async () => {
     reader = await connectAsync(
-      process.env.MQTT_TEST_READER_URL ?? url,
+      readerUrl,
       {
         ...options,
         username: '1',
@@ -28,7 +29,7 @@ broker('Mosquitto ACL (MQTT 5)', () => {
     await publisher.onModuleDestroy();
   });
   it('익명 접속을 거부한다', async () => {
-    await expect(connectAsync(url, options, false)).rejects.toThrow(
+    await expect(connectAsync(readerUrl, options, false)).rejects.toThrow(
       /not authorized/i,
     );
   });

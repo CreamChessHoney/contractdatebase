@@ -31,6 +31,9 @@ services:
       - "127.0.0.1:${MQTT_WS_PORT:-9001}:9001"
     environment:
       MQTT_PASSWORD: ${MQTT_PASSWORD:-}
+    # Recreate generated password and ACL files on every broker start.
+    tmpfs:
+      - /tmp
     volumes:
       - ./mosquitto:/mosquitto/config:ro
     entrypoint: ["sh", "/mosquitto/config/start.sh"]
