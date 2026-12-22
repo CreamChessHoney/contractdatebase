@@ -46,8 +46,8 @@ WHERE NOT EXISTS (
   SELECT 1 FROM tickets
   WHERE host_id = @u_hs_m AND place_name = '홍대 피시방 앞' AND event_date = '2026-12-24');
 
-SELECT id INTO @t_lotte   FROM tickets WHERE host_id = @u_host AND place_name = '롯데월드';
-SELECT id INTO @t_hongdae FROM tickets WHERE host_id = @u_hs_m AND place_name = '홍대 피시방 앞';
+SELECT id INTO @t_lotte   FROM tickets WHERE host_id = @u_host AND place_name = '롯데월드' AND event_date = '2026-12-24';
+SELECT id INTO @t_hongdae FROM tickets WHERE host_id = @u_hs_m AND place_name = '홍대 피시방 앞' AND event_date = '2026-12-24';
 
 -- applications: 티켓(롯데월드)에 CHATTING 1건 + PENDING 1건, 티켓(홍대)에 PENDING 1건
 INSERT INTO applications (ticket_id, guest_id, answers, message, status)
