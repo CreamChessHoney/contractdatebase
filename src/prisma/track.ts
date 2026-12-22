@@ -110,10 +110,11 @@ function predicates(model: Model, input: Args, filters: Filters): Args {
       for (const op of ['some', 'none', 'every']) {
         if (!tests[op]) continue;
         const nested = predicates(child, asArgs(tests[op]), filters);
+        const visible = { AND: [filters[child], nested] };
+        // Prisma drops empty OR branches. Keep the visible predicate even if
+        // the caller's filter is empty, so every({}) still matches every row.
         tests[op] =
-          op === 'every'
-            ? { OR: [{ NOT: filters[child] }, nested] }
-            : { AND: [filters[child], nested] };
+          op === 'every' ? { OR: [{ NOT: filters[child] }, visible] } : visible;
       }
       result[key] = tests;
     } else if (singles[model][key]) {
@@ -143,7 +144,33 @@ function withFilter(args: Args, model: Model, filters: Filters): Args {
   return { ...args, where: { ...where, AND: [...and, filters[model]] } };
 }
 
+// Prisma orders relation counts before applying projection filters. Sorting by
+// a to-one scalar is safe, but following it to a list still reads unscoped rows.
+function checkOrder(model: Model, order: unknown) {
+  if (!order) return;
+  for (const clause of Array.isArray(order) ? order : [order]) {
+    for (const [field, value] of Object.entries(asArgs(clause))) {
+      if (!value) continue;
+      if (lists[model][field]) {
+        throw new ForbiddenException(
+          '관계 건수 정렬은 트랙별 집계가 필요합니다',
+        );
+      }
+      const child = singles[model][field];
+      if (child) checkOrder(child, value);
+    }
+  }
+}
+
 function project(model: Model, args: Args, filters: Filters): Args {
+  // The anchor row of a Prisma cursor is read outside the scoped WHERE.
+  // Use a scalar keyset range in WHERE instead, including in nested lists.
+  if (args.cursor != null) {
+    throw new ForbiddenException(
+      '페이지 조회에는 ID 범위 조건을 사용해 주세요',
+    );
+  }
+  checkOrder(model, args.orderBy);
   const result = { ...args };
   for (const key of ['select', 'include']) {
     if (!args[key]) continue;

@@ -75,6 +75,7 @@ oneul/
 
 - `JwtAuthGuard`가 사용자 ID와 트랙을 검증한다. 인증 요청에서 주입받은 `PrismaService`는 기존 WHERE에 트랙 조건을 AND로 결합한다. 서비스의 소유자·참여자 검사도 유지한다.
 - `User`와 `Ticket`은 track을 직접 비교하고 지원서·채팅·신고·원장은 관련 티켓과 사용자까지 검사한다. 목록과 건수, 중첩 select/include, 트랜잭션에도 적용된다.
+- 인증 요청의 페이지 조회는 `where: { id: { lt: lastId } }, orderBy: { id: 'desc' }, take: limit + 1`처럼 ID 범위를 사용한다. Prisma의 `cursor` 기준 행과 관계의 `_count` 정렬에는 트랙 조건을 붙일 수 없어 중첩 목록에서도 거절한다. 일반 정렬과 트랙으로 제한한 `groupBy` 집계는 사용할 수 있다.
 - 사용자 JWT 문맥에서는 raw SQL과 생성·upsert에 딸린 관계 조회를 거절한다. 생성할 때는 외래 키의 소유권과 트랙을 서비스에서 먼저 확인하고 관련 데이터는 별도로 읽는다. 모델이나 관계를 추가할 때 `src/prisma/track.ts`의 관계 목록과 검사 조건도 갱신한다.
 - 로그인, 별도 운영자 인증, 백그라운드 작업에는 사용자 JWT가 없다. 사용자 API에는 반드시 `JwtAuthGuard`를 적용한다.
 - 테스트는 Node 26 환경에서 확인했다. 비어 있는 `oneul_test_` 접두사의 MySQL DB로 `DATABASE_URL`을 지정하고 `JWT_SECRET` 설정 후 `npx prisma generate`, `npx prisma migrate deploy`, `npm run test:e2e -- --runInBand` 순으로 실행한다.
