@@ -141,6 +141,58 @@ export class SessionStateService {
     return state;
   }
 
+  async vote(
+    id: bigint,
+    userId: bigint,
+    vote: 'END' | 'EXTEND',
+  ): Promise<SessionState> {
+    const state = await this.db.$transaction(
+      async (tx) => {
+        const room = await tx.chatRoom.findUnique({ where: { id } });
+        if (!room) throw new NotFoundException();
+        if (userId !== room.hostId && userId !== room.guestId)
+          throw new ForbiddenException();
+        const field = userId === room.hostId ? 'hostVote' : 'guestVote';
+        const now = Date.now();
+        if (
+          room.sessionState !== 'ENDING_PROMPT' ||
+          !room.expiresAt ||
+          !room.dueAt ||
+          room.dueAt.getTime() <= now ||
+          room.dueAt.getTime() > now + VOTE_WINDOW
+        )
+          throw new ConflictException('투표 가능 시간이 아닙니다');
+        const changed = await tx.chatRoom.updateMany({
+          where: {
+            id,
+            sessionState: 'ENDING_PROMPT',
+            dueAt: room.dueAt,
+            [field]: 'NONE',
+          },
+          data: { [field]: vote },
+        });
+        if (!changed.count)
+          throw new ConflictException('이미 처리된 투표입니다');
+
+        // Recheck the deadline and the other vote after waiting for the row lock.
+        const { hostVote, guestVote } = await tx.chatRoom.findUniqueOrThrow({
+          where: { id },
+          select: { hostVote: true, guestVote: true },
+        });
+        if (Date.now() >= room.dueAt.getTime())
+          throw new ConflictException('투표가 마감되었습니다');
+        if (hostVote === 'END' || guestVote === 'END')
+          return this.transition(id, 'EXTENSION_DECLINED', tx);
+        if (hostVote === 'EXTEND' && guestVote === 'EXTEND')
+          return this.transition(id, 'EXTENSION_AGREED', tx);
+        return 'ENDING_PROMPT' as const;
+      },
+      { isolationLevel: 'ReadCommitted' },
+    );
+    if (state !== 'ENDING_PROMPT') await this.queue.schedule(id);
+    return state;
+  }
+
   /** 외부 트랜잭션을 전달한 호출자가 커밋 후 schedule을 호출한다. */
   async transition(
     id: bigint,
