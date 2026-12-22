@@ -1,3 +1,4 @@
+import type { SessionQueue } from './session-queue';
 import type { PrismaService } from '../prisma/prisma.service';
 import { times } from './time';
 jest.mock('../prisma/prisma.service', () => ({ PrismaService: class {} }));
@@ -5,7 +6,10 @@ import type { SessionState } from '../generated/prisma/client';
 import { SessionStateService } from './session-state.service';
 
 describe('SessionStateService', () => {
-  const service = new SessionStateService({} as PrismaService);
+  const service = new SessionStateService(
+    {} as PrismaService,
+    {} as SessionQueue,
+  );
 
   /**
    * 명시 테이블 — 구현의 CHAT_OPEN_STATES와 독립적으로 정답을 고정한다.

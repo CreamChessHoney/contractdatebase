@@ -1,21 +1,19 @@
-import { Injectable, NotImplementedException } from '@nestjs/common';
-import type { Prisma, SessionState } from '../generated/prisma/client';
+import {
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import type {
+  ChatRoom,
+  Prisma,
+  SessionState,
+} from '../generated/prisma/client';
+import { PrismaService } from '../prisma/prisma.service';
+import { applyManner } from './manner';
+import { SessionQueue } from './session-queue';
+import { CHECK_IN_WINDOW, RETENTION, VOTE_WINDOW, times } from './time';
 
-/** 세션 상태 머신을 발동시키는 트리거 (ERD §04 기준) */
-export type SessionTrigger =
-  | 'CONFIRM' // 방장 최종 확정 수락
-  | 'CHECK_IN' // 현장 체크인 — 약속 -30분 ~ +20분(+20분 초과 시 NO_SHOW라 그 이전만 유효)
-  | 'CHECKIN_TIMEOUT' // 약속 시각 +20분 초과
-  | 'EXPIRE' // 종료 시각 도달 (20:00 / 22:00)
-  | 'EXTENSION_AGREED' // 양측 EXTEND 동의 (30분 내)
-  | 'EXTENSION_DECLINED' // 한쪽이 END 투표 (명시적 거절)
-  | 'VOTE_TIMEOUT'; // 투표 응답 없이 30분 타임아웃
-
-/**
- * 메시지 전송이 허용되는 session_state — 채팅 잠금 판정 기준.
- * CLOSED / ENDING_PROMPT(읽기 전용 잠금) / NO_SHOW에서는 전송 불가.
- * 메시지 전송 엔드포인트(issue #28)는 canSendMessage()로 검증한다.
- */
 export const CHAT_OPEN_STATES: readonly SessionState[] = [
   'PRE_CHAT',
   'MATCHED',
@@ -23,52 +21,165 @@ export const CHAT_OPEN_STATES: readonly SessionState[] = [
   'EXTENDED',
 ];
 
-/**
- * 세션 상태 머신 — 전이 구현은 issue #27.
- *
- * 전이표:
- *   PRE_CHAT      --CONFIRM----------> MATCHED
- *   MATCHED       --CHECK_IN---------> ACTIVE_DATE
- *   MATCHED       --CHECKIN_TIMEOUT--> NO_SHOW
- *   ACTIVE_DATE   --EXPIRE-----------> ENDING_PROMPT
- *   ENDING_PROMPT --EXTENSION_AGREED-> EXTENDED
- *   ENDING_PROMPT --EXTENSION_DECLINED> CLOSED
- *   ENDING_PROMPT --VOTE_TIMEOUT----> CLOSED
- *
- * EXTENDED는 현재 전이표의 종착점이다 — ERD 명세상 EXTENDED 이후의
- * 전이가 정의돼 있지 않다. 연장 세션의 종료 시점(만료 재전이 or 수동 종료)은
- * 별도 정책 확정이 필요하며, 그 전까지 이 서비스는 EXTENDED를
- * terminal state로 취급한다 (#27/#34 구현자 주의).
- *
- * 전이 시 부수효과(계약서 발급, 채팅 잠금, 점수 반영 훅)도 이 서비스가 담당.
- * check-in/vote 엔드포인트(issue #29)와 지연 큐 잡(issue #34)은
- * transition()만 호출하면 되도록 시그니처를 먼저 고정한다.
- */
+const edges = {
+  CONFIRM: ['PRE_CHAT', 'MATCHED'],
+  CHECK_IN: ['MATCHED', 'ACTIVE_DATE'],
+  CHECKIN_TIMEOUT: ['MATCHED', 'NO_SHOW'],
+  EXPIRE: ['ACTIVE_DATE', 'ENDING_PROMPT'],
+  EXTENSION_AGREED: ['ENDING_PROMPT', 'EXTENDED'],
+  EXTENSION_DECLINED: ['ENDING_PROMPT', 'CLOSED'],
+  VOTE_TIMEOUT: ['ENDING_PROMPT', 'CLOSED'],
+} as const satisfies Record<string, readonly [SessionState, SessionState]>;
+
+export type SessionTrigger = keyof typeof edges;
+type Tx = Prisma.TransactionClient;
+
+function canCheckIn(room: ChatRoom, now: Date) {
+  return (
+    room.sessionState === 'MATCHED' &&
+    room.dueAt &&
+    now < room.dueAt &&
+    now.getTime() >= room.dueAt.getTime() - CHECK_IN_WINDOW
+  );
+}
+
+function validate(room: ChatRoom, trigger: SessionTrigger, now: Date) {
+  if (room.sessionState !== edges[trigger][0])
+    throw new ConflictException('허용되지 않는 상태 전이입니다');
+  if (trigger === 'CONFIRM') return;
+  if (!room.dueAt || !room.expiresAt)
+    throw new ConflictException('세션 기한이 없습니다');
+  const due = now >= room.dueAt;
+  const agreed = room.hostVote === 'EXTEND' && room.guestVote === 'EXTEND';
+  switch (trigger) {
+    case 'CHECK_IN':
+      if (canCheckIn(room, now) && room.hostCheckedAt && room.guestCheckedAt)
+        return;
+      break;
+    case 'CHECKIN_TIMEOUT':
+      if (due && !(room.hostCheckedAt && room.guestCheckedAt)) return;
+      break;
+    case 'EXPIRE':
+      if (due && room.expiresAt <= now) return;
+      break;
+    case 'VOTE_TIMEOUT':
+      if (due && !agreed) return;
+      break;
+    case 'EXTENSION_AGREED':
+      if (!due && agreed) return;
+      break;
+    case 'EXTENSION_DECLINED':
+      if (!due && (room.hostVote === 'END' || room.guestVote === 'END')) return;
+      break;
+  }
+  throw new ConflictException('세션 기한 또는 참여자 상태를 확인해 주세요');
+}
+
 @Injectable()
 export class SessionStateService {
-  /**
-   * 상태 전이 수행. 허용되지 않는 전이는 예외를 던진다.
-   * @param tx 외부 트랜잭션 — 확정(issue #36)처럼 여러 테이블을 단일
-   *           트랜잭션으로 묶어야 하는 호출자가 넘긴다. 없으면 내부에서 처리.
-   * @returns 전이 후 session_state
-   */
-  transition(
-    roomId: bigint,
-    trigger: SessionTrigger,
-    tx?: Prisma.TransactionClient,
-  ): Promise<SessionState> {
-    void roomId;
-    void trigger;
-    void tx;
-    // Promise 계약이므로 rejected promise를 반환해야 한다 — 동기 throw는
-    // 호출자의 .catch()를 우회한다
-    return Promise.reject(
-      new NotImplementedException('세션 상태 머신은 issue #27에서 구현됩니다'),
-    );
+  constructor(
+    private readonly db: PrismaService,
+    private readonly queue: SessionQueue,
+  ) {}
+
+  canSendMessage(state: SessionState) {
+    return CHAT_OPEN_STATES.includes(state);
   }
 
-  /** 해당 session_state에서 채팅 전송이 허용되는지 */
-  canSendMessage(state: SessionState): boolean {
-    return CHAT_OPEN_STATES.includes(state);
+  /** #29의 사용자 API에서 호출. 상대가 이미 도착한 경우에만 방 전체 체크인을 완료한다. */
+  async checkIn(id: bigint, userId: bigint): Promise<SessionState> {
+    const state = await this.db.$transaction(
+      async (tx) => {
+        const room = await tx.chatRoom.findUnique({ where: { id } });
+        if (!room) throw new NotFoundException();
+        if (userId !== room.hostId && userId !== room.guestId)
+          throw new ForbiddenException();
+        const now = new Date();
+        if (!canCheckIn(room, now))
+          throw new ConflictException('체크인 가능 시간이 아닙니다');
+        const field =
+          userId === room.hostId ? 'hostCheckedAt' : 'guestCheckedAt';
+        const changed = await tx.chatRoom.updateMany({
+          where: {
+            id,
+            sessionState: 'MATCHED',
+            dueAt: room.dueAt,
+            [field]: null,
+          },
+          data: { [field]: now },
+        });
+        if (!changed.count)
+          throw new ConflictException('이미 처리된 체크인입니다');
+        // Re-read after acquiring the row lock to see the other participant's concurrent check-in.
+        const current = await tx.chatRoom.findUniqueOrThrow({ where: { id } });
+        if (current.hostCheckedAt && current.guestCheckedAt)
+          return this.transition(id, 'CHECK_IN', tx);
+        return 'MATCHED' as const;
+      },
+      { isolationLevel: 'ReadCommitted' },
+    );
+    if (state === 'ACTIVE_DATE') await this.queue.schedule(id);
+    return state;
+  }
+
+  /** 외부 트랜잭션을 전달한 호출자가 커밋 후 schedule을 호출한다. */
+  async transition(
+    id: bigint,
+    trigger: SessionTrigger,
+    tx?: Tx,
+  ): Promise<SessionState> {
+    if (!tx) {
+      const state = await this.db.$transaction((t) =>
+        this.transition(id, trigger, t),
+      );
+      await this.queue.schedule(id);
+      return state;
+    }
+    const room = await tx.chatRoom.findUnique({
+      where: { id },
+      include: { ticket: true },
+    });
+    if (!room) throw new NotFoundException();
+    const now = new Date();
+    validate(room, trigger, now);
+    const [from, to] = edges[trigger];
+    const data: Prisma.ChatRoomUpdateManyMutationInput = {
+      sessionState: to,
+      dueAt: null,
+    };
+    if (trigger === 'CONFIRM') {
+      const { eventDate, timeRange, track } = room.ticket;
+      const schedule = times(eventDate, timeRange, track);
+      if (schedule.dueAt <= now) throw new ConflictException('체크인 마감');
+      const day = eventDate.toISOString().slice(5, 10).replace('-', '');
+      data.contractCode = `XMAS-${day}-${String(id).padStart(3, '0')}`;
+      data.expiresAt = schedule.expiresAt;
+      data.dueAt = schedule.dueAt;
+    } else if (trigger === 'CHECK_IN') {
+      data.checkedInAt = now;
+      data.dueAt = room.expiresAt;
+    } else if (trigger === 'EXPIRE') {
+      data.dueAt = new Date(now.getTime() + VOTE_WINDOW);
+    } else if (to === 'CLOSED') {
+      data.dueAt = new Date(room.expiresAt!.getTime() + RETENTION);
+    }
+    // State + deadline + recorded participant inputs are the transition precondition.
+    const changed = await tx.chatRoom.updateMany({
+      where: {
+        id,
+        sessionState: from,
+        dueAt: room.dueAt,
+        expiresAt: room.expiresAt,
+        hostCheckedAt: room.hostCheckedAt,
+        guestCheckedAt: room.guestCheckedAt,
+        hostVote: room.hostVote,
+        guestVote: room.guestVote,
+      },
+      data,
+    });
+    if (!changed.count)
+      throw new ConflictException('다른 요청이 먼저 처리됐습니다');
+    await applyManner(tx, room, to);
+    return to;
   }
 }
