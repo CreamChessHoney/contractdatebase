@@ -1,0 +1,139 @@
+import { randomUUID } from 'node:crypto';
+import type { INestApplication } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import type { App } from 'supertest/types';
+import { AppModule } from '../src/app.module';
+import { PrismaService } from '../src/prisma/prisma.service';
+import { scope } from '../src/prisma/track';
+
+const integration = process.env.DATABASE_URL?.includes('/oneul_test_')
+  ? describe
+  : describe.skip;
+
+integration('트랙 격리 (MySQL)', () => {
+  let app: INestApplication<App>;
+  let db: PrismaService;
+  let adult: bigint, student: bigint, ticketId: bigint;
+  const key = randomUUID();
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+    app = moduleRef.createNestApplication();
+    await app.init();
+    db = app.get(PrismaService);
+    adult = (
+      await db.user.create({
+        data: {
+          kakaoId: key + 'A',
+          nickname: 'A',
+          gender: 'M',
+          track: 'ADULT',
+        },
+      })
+    ).id;
+    student = (
+      await db.user.create({
+        data: {
+          kakaoId: key + 'H',
+          nickname: 'H',
+          gender: 'F',
+          track: 'HIGH_SCHOOL',
+        },
+      })
+    ).id;
+    ticketId = (
+      await db.ticket.create({
+        data: {
+          hostId: adult,
+          track: 'ADULT',
+          region: 'ETC',
+          placeName: 'test',
+          eventDate: new Date(),
+          timeRange: '12:00~14:00',
+          story: '',
+          costLabel: '',
+          skinshipRule: 'NONE',
+          callingRule: 'POLITE',
+          preQuestions: [],
+          applications: {
+            create: {
+              guestId: student,
+              answers: [],
+              message: '다른 트랙의 지원서',
+            },
+          },
+        },
+      })
+    ).id;
+  });
+
+  afterAll(async () => {
+    if (ticketId) {
+      await db.application.deleteMany({ where: { ticketId } });
+      await db.ticket.delete({ where: { id: ticketId } });
+    }
+    if (db)
+      await db.user.deleteMany({
+        where: { kakaoId: { in: [key + 'A', key + 'H'] } },
+      });
+    await app?.close();
+  });
+
+  it('서명된 토큰이어도 트랙이 빠지거나 유효하지 않으면 거절한다', async () => {
+    for (const track of [undefined, 'UNKNOWN']) {
+      const token = app.get(JwtService).sign({ sub: String(adult), track });
+      await request(app.getHttpServer())
+        .get('/users/me')
+        .auth(token, { type: 'bearer' })
+        .expect(401);
+    }
+  });
+
+  it('두 요청의 동일한 ID는 해당 트랙에서만 보인다', async () => {
+    await Promise.all(
+      ['ADULT', 'HIGH_SCHOOL'].map(async (track) => {
+        const token = app.get(JwtService).sign({ sub: String(adult), track });
+        await request(app.getHttpServer())
+          .get('/users/me')
+          .auth(token, { type: 'bearer' })
+          .expect(track === 'ADULT' ? 200 : 404);
+      }),
+    );
+  });
+
+  it('중첩 include와 _count에서도 다른 트랙의 지원서를 제외한다', async () => {
+    const row = await scope.run('ADULT', async () =>
+      db.ticket.findUniqueOrThrow({
+        where: { id: ticketId },
+        include: { applications: { include: { guest: true } }, _count: true },
+      }),
+    );
+    expect(row.applications).toEqual([]);
+    expect(row._count.applications).toBe(0);
+    expect(await db.application.count({ where: { ticketId } })).toBe(1);
+  });
+
+  it('트랜잭션 및 관계 필터가 있는 목록과 집계에도 적용한다', async () => {
+    await scope.run('HIGH_SCHOOL', async () =>
+      db.$transaction(async (tx) => {
+        expect(
+          await tx.application.findMany({ where: { guestId: student } }),
+        ).toEqual([]);
+        expect(
+          await tx.ticket.findUnique({ where: { id: ticketId } }),
+        ).toBeNull();
+        expect(await tx.user.count({ where: { id: adult } })).toBe(0);
+      }),
+    );
+  });
+
+  it('트랙 조건을 자동 주입할 수 없는 raw SQL은 인증 요청에서 차단한다', async () => {
+    await scope.run('ADULT', async () => {
+      await expect(db.$queryRaw`SELECT 1`).rejects.toThrow();
+    });
+  });
+});
