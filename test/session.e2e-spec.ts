@@ -6,6 +6,7 @@ import {
 import { Test } from '@nestjs/testing';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
+import { SessionQueue } from '../src/session/session-queue';
 import { SessionStateService } from '../src/session/session-state.service';
 import { Timers } from '../src/session/timers';
 import type { ChatRoom } from '../src/generated/prisma/client';
@@ -29,17 +30,21 @@ mysql('세션 전이와 만료 처리 (MySQL + Redis)', () => {
   const run = (r: ChatRoom) =>
     timers.run(r.id, r.sessionState, r.dueAt!.getTime());
 
-  async function boot() {
-    const mod = await Test.createTestingModule({
-      imports: [AppModule],
-    }).compile();
+  async function boot(startWorker: boolean) {
+    const builder = Test.createTestingModule({ imports: [AppModule] });
+    // Dispatch jobs and sweeps explicitly until the restart test. A background
+    // sweep could otherwise delete a message between the stale and current jobs.
+    if (!startWorker) builder.overrideProvider(Timers).useValue({});
+    const mod = await builder.compile();
     app = mod.createNestApplication();
     await app.init();
     db = app.get(PrismaService);
     sessions = app.get(SessionStateService);
-    timers = app.get(Timers);
+    timers = startWorker
+      ? app.get(Timers)
+      : new Timers(db, sessions, app.get(SessionQueue));
   }
-  beforeAll(boot);
+  beforeAll(() => boot(false));
   beforeEach(async () => {
     fixture = await makeTicket(db);
     room = await fixture.createRoom();
@@ -397,7 +402,7 @@ mysql('세션 전이와 만료 처리 (MySQL + Redis)', () => {
       hostCheckedAt: new Date(),
     });
     await app.close();
-    await boot();
+    await boot(true);
     fixture.cleanup = async () => {
       await db.chatRoom.delete({ where: { id: room.id } });
       await db.application.delete({ where: { id: room.applicationId } });
