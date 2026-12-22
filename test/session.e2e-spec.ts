@@ -105,6 +105,29 @@ mysql('세션 전이와 만료 처리 (MySQL + Redis)', () => {
     expect((await user(room.guestId)).noShowCount).toBe(0);
   });
 
+  it('노쇼 확정 전 대기 중에는 새 체크인과 조기 감점을 모두 막는다', async () => {
+    const r = await update({
+      sessionState: 'MATCHED',
+      dueAt: fromNow(-1000),
+      expiresAt: fromNow(DAY),
+      hostCheckedAt: fromNow(-2 * minute),
+    });
+    await run(r);
+    expect((await get()).sessionState).toBe('MATCHED');
+    await expect(sessions.checkIn(room.id, room.guestId)).rejects.toThrow(
+      ConflictException,
+    );
+    await expect(
+      sessions.transition(room.id, 'CHECKIN_TIMEOUT'),
+    ).rejects.toThrow(ConflictException);
+    expect((await user(room.guestId)).noShowCount).toBe(0);
+
+    const settled = await update({ dueAt: fromNow(-minute) });
+    await run(settled);
+    expect((await get()).sessionState).toBe('NO_SHOW');
+    expect((await user(room.guestId)).noShowCount).toBe(1);
+  });
+
   it('기한을 넘겨 기록된 도착은 뒤늦게 활성화하지 않는다', async () => {
     const dueAt = fromNow(-minute);
     await update({
