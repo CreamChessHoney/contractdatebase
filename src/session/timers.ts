@@ -26,6 +26,7 @@ export class Timers implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(Timers.name);
   private worker: Worker<TimerData>;
   private interval: NodeJS.Timeout;
+  private started = false;
 
   constructor(
     private readonly db: PrismaService,
@@ -43,13 +44,15 @@ export class Timers implements OnModuleInit, OnModuleDestroy {
     this.worker.on('failed', (job) =>
       this.logger.warn(`세션 타이머 실패: ${job?.id}`),
     );
-    this.worker.on('ready', () => void this.queue.recover(true));
+    this.worker.on('ready', () => {
+      this.started = true;
+    });
     this.interval = setInterval(() => void this.queue.recover(), 30_000);
   }
 
   async onModuleDestroy() {
     clearInterval(this.interval);
-    await this.worker.close();
+    await this.worker.close(!this.started);
   }
 
   async run(id: bigint, state: SessionState, deadline: number) {

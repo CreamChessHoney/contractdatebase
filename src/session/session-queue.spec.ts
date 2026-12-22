@@ -32,17 +32,15 @@ describe('Redis 연결 전 장애 복구', () => {
     const connecting = new Promise<void>((resolve) => {
       ready = resolve;
     });
-    jest
-      .mocked(Queue)
-      .mockImplementation(
-        () =>
-          ({
-            add,
-            on: jest.fn(),
-            waitUntilReady: () => connecting,
-            close: queueClose,
-          }) as unknown as Queue,
-      );
+    jest.mocked(Queue).mockImplementation(
+      () =>
+        ({
+          add,
+          on: jest.fn(),
+          waitUntilReady: () => connecting,
+          close: queueClose,
+        }) as unknown as Queue,
+    );
     jest
       .mocked(Worker)
       .mockImplementation(

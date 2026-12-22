@@ -19,6 +19,7 @@ export class SessionQueue implements OnModuleDestroy {
   private readonly logger = new Logger(SessionQueue.name);
   private readonly queue: Queue<TimerData>;
   private recovering = false;
+  private ready = false;
 
   constructor(private readonly db: PrismaService) {
     this.queue = new Queue<TimerData>(this.name, {
@@ -26,6 +27,7 @@ export class SessionQueue implements OnModuleDestroy {
         ...this.connection,
         enableOfflineQueue: false,
         maxRetriesPerRequest: 1,
+        commandTimeout: 1500,
       },
       defaultJobOptions: {
         removeOnComplete: true,
@@ -35,14 +37,24 @@ export class SessionQueue implements OnModuleDestroy {
       },
     });
     this.queue.on('error', (err) => this.logger.error(err.message));
+    // add() waits for the first handshake even with the offline queue disabled.
+    // Do not let an unavailable Redis hold an already committed HTTP request.
+    void this.queue
+      .waitUntilReady()
+      .then(() => {
+        this.ready = true;
+        return this.recover(true);
+      })
+      .catch(() => this.logger.warn('세션 예약 큐 연결 실패'));
   }
 
   async onModuleDestroy() {
+    this.ready = false;
     await this.queue.close();
   }
 
   private async enqueue({ id, sessionState: state, dueAt }: Schedule) {
-    if (!dueAt) return;
+    if (!this.ready || !dueAt) return;
     const deadline = dueAt.getTime();
     await this.queue.add(
       'session',
@@ -66,7 +78,7 @@ export class SessionQueue implements OnModuleDestroy {
 
   // An indexed, durable deadline survives a crash before enqueue, or Redis data loss.
   async recover(all = false) {
-    if (this.recovering) return;
+    if (!this.ready || this.recovering) return;
     this.recovering = true;
     try {
       const dueAt = all
