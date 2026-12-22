@@ -290,7 +290,7 @@ mysql('세션 전이와 만료 처리 (MySQL + Redis)', () => {
     expect((await user(room.guestId)).mannerScore.toString()).toBe('36.6');
   });
 
-  it('투표 기한이 지나면 닫고 이벤트 종료 7일 후에만 메시지를 파기하며 신고는 남긴다', async () => {
+  it('투표 만료 후 7일 시한을 저장하고 시한 전에 메시지를 파기하며 신고는 남긴다', async () => {
     const expiresAt = fromNow(-DAY);
     const r = await update({
       sessionState: 'ENDING_PROMPT',
@@ -318,17 +318,20 @@ mysql('세션 전이와 만료 처리 (MySQL + Redis)', () => {
     await run(early);
     const where = { roomId: room.id };
     expect(await db.chatMessage.count({ where })).toBe(1);
+    const deadline = fromNow(5 * minute);
     const expired = await update({
-      dueAt: fromNow(-DAY),
-      expiresAt: fromNow(-8 * DAY),
+      dueAt: deadline,
+      expiresAt: new Date(deadline.getTime() - 7 * DAY),
     });
+    await run(early);
+    expect(await db.chatMessage.count({ where })).toBe(1);
     await Promise.all([run(expired), run(expired)]);
     expect(await db.chatMessage.count({ where })).toBe(0);
     expect(await db.report.count({ where })).toBe(1);
     expect((await get()).dueAt).toBeNull();
   });
 
-  it('별도 경로로 종료돼 예약이 없는 방도 7일이 지나면 파기한다', async () => {
+  it('예약이 없는 CLOSED 방도 파기 시작 전에는 보존하고 7일 시한 전에 파기한다', async () => {
     const where = { roomId: room.id };
     await db.chatMessage.create({
       data: { ...where, msgType: 'SYSTEM', content: 'test' },
@@ -340,12 +343,50 @@ mysql('세션 전이와 만료 처리 (MySQL + Redis)', () => {
     });
     await timers.purgeOverdue();
     expect(await db.chatMessage.count({ where })).toBe(1);
-    await update({ sessionState: 'CLOSED', expiresAt: fromNow(-6 * DAY) });
+    await update({
+      sessionState: 'CLOSED',
+      expiresAt: fromNow(-7 * DAY + 11 * minute),
+    });
     await timers.purgeOverdue();
     expect(await db.chatMessage.count({ where })).toBe(1);
-    await update({ expiresAt: fromNow(-8 * DAY) });
+    await update({ expiresAt: fromNow(-7 * DAY + 5 * minute) });
     await timers.purgeOverdue();
     expect(await db.chatMessage.count({ where })).toBe(0);
+  });
+
+  it('한 시각에 만료된 100개 초과 방을 한 번의 보완 작업에서 모두 파기한다', async () => {
+    const group = await makeTicket(db, 101);
+    const ticketId = group.ticket.id;
+    try {
+      await db.application.updateMany({
+        where: { ticketId },
+        data: { status: 'CLOSED' },
+      });
+      await db.chatRoom.createMany({
+        data: group.ticket.applications.map(({ id, guestId }) => ({
+          ticketId,
+          applicationId: id,
+          hostId: group.host.id,
+          guestId,
+          sessionState: 'CLOSED' as const,
+          expiresAt: fromNow(-8 * DAY),
+        })),
+      });
+      const rooms = await db.chatRoom.findMany({ where: { ticketId } });
+      await db.chatMessage.createMany({
+        data: rooms.map(({ id }) => ({
+          roomId: id,
+          msgType: 'SYSTEM' as const,
+          content: 'test',
+        })),
+      });
+      await timers.purgeOverdue();
+      expect(
+        await db.chatMessage.count({ where: { room: { ticketId } } }),
+      ).toBe(0);
+    } finally {
+      await group.cleanup();
+    }
   });
 
   it('누락된 지연 작업을 재시작 시 복원하고 Redis가 기한에 맞춰 실행한다', async () => {
