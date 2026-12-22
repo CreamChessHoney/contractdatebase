@@ -4,7 +4,9 @@ import { JwtModule } from '@nestjs/jwt';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { AuthModule } from './auth/auth.module';
+import { MqttModule } from './mqtt/mqtt.module';
 import { PrismaModule } from './prisma/prisma.module';
+import { SessionModule } from './session/session.module';
 import { ReportsModule } from './reports/reports.module';
 import { UsersModule } from './users/users.module';
 
@@ -20,6 +22,8 @@ import { UsersModule } from './users/users.module';
       }),
     }),
     PrismaModule,
+    MqttModule,
+    SessionModule,
     AuthModule,
     UsersModule,
     ReportsModule,
