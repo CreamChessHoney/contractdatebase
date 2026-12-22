@@ -1,0 +1,5 @@
+user backend
+topic write couple/+/chat
+
+# Subscriber usernames are numeric room IDs. No subscriber has write access.
+pattern read couple/%u/chat
