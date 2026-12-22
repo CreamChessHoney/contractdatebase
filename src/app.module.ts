@@ -9,6 +9,7 @@ import { MqttModule } from './mqtt/mqtt.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { SessionModule } from './session/session.module';
 import { ReportsModule } from './reports/reports.module';
+import { TicketsModule } from './tickets/tickets.module';
 import { UsersModule } from './users/users.module';
 
 @Module({
@@ -29,6 +30,7 @@ import { UsersModule } from './users/users.module';
     AuthModule,
     UsersModule,
     ReportsModule,
+    TicketsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

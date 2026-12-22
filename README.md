@@ -104,6 +104,10 @@ oneul/
 | POST | `/api/auth/dev` | - | 개발용 로그인 (`ENABLE_DEV_AUTH=true` 필요) |
 | GET | `/api/users/me` | JWT | 내 프로필 |
 | PATCH | `/api/users/me` | JWT | `nickname`, `adultRole`(ADULT만) 수정 |
+| POST | `/api/tickets` | JWT | 2026-12-24 또는 2026-12-25 티켓 발행, 사전 질문 최대 3개 |
+| GET | `/api/tickets` | JWT | 같은 트랙 목록 (`status`, `eventDate`, `region` 필터) |
+| GET | `/api/tickets/:id` | JWT | 상세 및 지원 수 `applicationCount` |
+| PATCH | `/api/tickets/:id/cancel` | 방장 JWT | OPEN 티켓 취소 및 연결된 지원·예비 대화 종료 |
 | POST | `/api/applications/:id/accept-chat` | 방장 JWT | 예비 대화 승인 및 방 생성 |
 | POST | `/api/applications/:id/confirm` | 방장 JWT | 계약 확정 및 나머지 지원 마감 |
 
@@ -138,7 +142,7 @@ curl -X POST localhost:3000/api/auth/dev -H 'Content-Type: application/json' \
 
 ## 관련 개발 항목
 
-1. Tickets/Applications 모듈 — 티켓 발행, 지원서 제출, 동시 CHATTING ≤ 3 제한
+1. Applications 모듈 — 지원서 제출, 조회 및 종료
 2. 확정 트랜잭션 — CONFIRMED 전환 + 나머지 일괄 CLOSED + 계약서 발급
 3. 채팅 — REST 저장 → MQTT `couple/{roomId}/chat` QoS 1 발행
 4. 상태 머신 — BullMQ 지연 큐로 체크인/종료/투표 타임아웃 전이
