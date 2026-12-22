@@ -33,7 +33,7 @@ export class AdminReportsService {
       where: { id },
       select: { handledAt: true },
     });
-    if (!row) throw new NotFoundException('신고를 찾을 수 없습니다');
+    if (!row?.handledAt) throw new NotFoundException('신고를 찾을 수 없습니다');
     return { id: String(id), handledAt: row.handledAt };
   }
 }
