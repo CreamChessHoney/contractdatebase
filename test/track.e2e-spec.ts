@@ -8,9 +8,11 @@ import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { scope } from '../src/prisma/track';
 
-const integration = process.env.DATABASE_URL?.includes('/oneul_test_')
-  ? describe
-  : describe.skip;
+const integration =
+  process.env.DATABASE_URL &&
+  new URL(process.env.DATABASE_URL).pathname.startsWith('/oneul_test_')
+    ? describe
+    : describe.skip;
 
 integration('트랙 격리 (MySQL)', () => {
   let app: INestApplication<App>;
@@ -135,6 +137,41 @@ integration('트랙 격리 (MySQL)', () => {
       });
       expect(result).toEqual([{ _count: { applications: 0 } }]);
     });
+  });
+
+  it('잘못 연결된 다른 트랙의 방은 일대일 관계 조건에서도 보이지 않는다', async () => {
+    const guest = await db.user.create({
+      data: { kakaoId: key + 'B', nickname: 'B', gender: 'F', track: 'ADULT' },
+    });
+    const application = await db.application.create({
+      data: { ticketId, guestId: guest.id, answers: [], message: '정상 지원' },
+    });
+    try {
+      await db.chatRoom.create({
+        data: {
+          ticketId,
+          applicationId: application.id,
+          hostId: adult,
+          guestId: student,
+        },
+      });
+      await scope.run('ADULT', async () => {
+        const where = {
+          id: application.id,
+          chatRoom: { is: { guestId: student } },
+        };
+        expect(await db.application.count({ where })).toBe(0);
+        expect(
+          await db.application.findMany({ where, include: { chatRoom: true } }),
+        ).toEqual([]);
+      });
+    } finally {
+      await db.chatRoom.deleteMany({
+        where: { applicationId: application.id },
+      });
+      await db.application.delete({ where: { id: application.id } });
+      await db.user.delete({ where: { id: guest.id } });
+    }
   });
 
   it('트랜잭션 및 관계 필터가 있는 목록과 집계에도 적용한다', async () => {
