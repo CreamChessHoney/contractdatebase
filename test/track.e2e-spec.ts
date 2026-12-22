@@ -266,6 +266,15 @@ integration('트랙 격리 (MySQL)', () => {
             }),
           ).toBe(1);
         }
+        for (const OR of [[], [{}], [{ status: undefined }]]) {
+          for (const op of ['some', 'none', 'every'] as const) {
+            expect(
+              await db.ticket.count({
+                where: { id: ticketId, applications: { [op]: { OR } } },
+              }),
+            ).toBe(op === 'none' ? 1 : 0);
+          }
+        }
         expect(
           await db.ticket.count({
             where: {
