@@ -13,7 +13,20 @@ import {
   SessionStateService,
   type SessionTrigger,
 } from './session-state.service';
-import { lastExpiredEventDate, RETENTION, runAt } from './time';
+import { lastExpiredEventDate, purgeCutoff, runAt } from './time';
+
+const PURGE_BATCH_SIZE = 100;
+
+function purgeTargets(now: number) {
+  const fallback = (['ADULT', 'HIGH_SCHOOL'] as const).map((track) => ({
+    expiresAt: null,
+    ticket: { track, eventDate: { lte: lastExpiredEventDate(track, now) } },
+  }));
+  return {
+    sessionState: 'CLOSED' as const,
+    OR: [{ expiresAt: { lte: purgeCutoff(now) } }, ...fallback],
+  };
+}
 
 const transitions: Partial<Record<SessionState, SessionTrigger>> = {
   MATCHED: 'CHECKIN_TIMEOUT',
@@ -70,39 +83,36 @@ export class Timers implements OnModuleInit, OnModuleDestroy {
   }
 
   // A room may be closed by a separate application flow or Redis may be offline.
-  // Bound each pass, repeat the eligibility check on deletion and leave reports intact.
+  // Drain the backlog in small batches, rechecking eligibility on deletion.
   purgeOverdue(): Promise<void> {
     if (this.stopping) return Promise.resolve();
-    this.sweep ??= this.purgeBatch().finally(() => {
+    this.sweep ??= this.purgeBatches().finally(() => {
       this.sweep = undefined;
     });
     return this.sweep;
   }
 
-  private async purgeBatch() {
+  private async purgeBatches() {
     try {
-      const now = Date.now();
-      const fallback = (['ADULT', 'HIGH_SCHOOL'] as const).map((track) => ({
-        expiresAt: null,
-        ticket: { track, eventDate: { lte: lastExpiredEventDate(track, now) } },
-      }));
-      const expired = {
-        sessionState: 'CLOSED' as const,
-        OR: [{ expiresAt: { lte: new Date(now - RETENTION) } }, ...fallback],
-      };
-      const rooms = await this.db.chatRoom.findMany({
-        where: { ...expired, messages: { some: {} } },
-        select: { id: true },
-        orderBy: { expiresAt: 'asc' },
-        take: 100,
-      });
-      if (rooms.length)
+      const expired = purgeTargets(Date.now());
+      let after = 0n;
+      while (!this.stopping) {
+        const rooms = await this.db.chatRoom.findMany({
+          where: { ...expired, id: { gt: after }, messages: { some: {} } },
+          select: { id: true },
+          orderBy: { id: 'asc' },
+          take: PURGE_BATCH_SIZE,
+        });
+        if (!rooms.length) break;
         await this.db.chatMessage.deleteMany({
           where: {
             roomId: { in: rooms.map((room) => room.id) },
             room: expired,
           },
         });
+        if (rooms.length < PURGE_BATCH_SIZE) break;
+        after = rooms[rooms.length - 1].id;
+      }
     } catch {
       this.logger.error('만료 메시지 파기 실패. 다음 주기에 재시도합니다');
     }
@@ -116,10 +126,7 @@ export class Timers implements OnModuleInit, OnModuleDestroy {
       // Recheck the event end independently of the job's due date. Claim and purge atomically.
       await this.db.$transaction(async (tx) => {
         const claimed = await tx.chatRoom.updateMany({
-          where: {
-            ...where,
-            expiresAt: { lte: new Date(Date.now() - RETENTION) },
-          },
+          where: { id, dueAt, ...purgeTargets(Date.now()) },
           data: { dueAt: null },
         });
         if (claimed.count)

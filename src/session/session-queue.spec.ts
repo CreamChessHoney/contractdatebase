@@ -16,6 +16,7 @@ describe('Redis 연결 전 장애 복구', () => {
     sessionState: 'MATCHED',
     dueAt: new Date(Date.now() + 60000),
   };
+  const findRoom = jest.fn().mockResolvedValue(room);
   const findRooms = jest
     .fn()
     .mockImplementation(({ where }: { where: { messages?: unknown } }) =>
@@ -23,7 +24,7 @@ describe('Redis 연결 전 장애 복구', () => {
     );
   const db = {
     chatRoom: {
-      findUnique: jest.fn().mockResolvedValue(room),
+      findUnique: findRoom,
       findMany: findRooms,
     },
   } as unknown as PrismaService;
@@ -93,6 +94,28 @@ describe('Redis 연결 전 장애 복구', () => {
     redis.emit('ready');
     await new Promise((resolve) => setImmediate(resolve));
     expect(add).toHaveBeenCalledTimes(1);
+  });
+  it('기존 CLOSED 예약과 충돌하지 않게 7일 시한 10분 전에 파기를 예약한다', async () => {
+    ready();
+    await new Promise((resolve) => setImmediate(resolve));
+    add.mockClear();
+    const now = Date.now();
+    jest.spyOn(Date, 'now').mockReturnValue(now);
+    const deadline = now + 11 * 60_000;
+    findRoom.mockResolvedValueOnce({
+      id: room.id,
+      sessionState: 'CLOSED',
+      dueAt: new Date(deadline),
+    });
+    await queue.schedule(room.id);
+    expect(add).toHaveBeenCalledWith(
+      'session',
+      { id: '123', state: 'CLOSED', deadline },
+      expect.objectContaining({
+        delay: 60_000,
+        jobId: `123-CLOSED-${deadline}-${now + 60_000}`,
+      }),
+    );
   });
   it('워커가 시작되지 않은 상태에서도 종료를 기다리지 않는다', async () => {
     await worker.onModuleDestroy();

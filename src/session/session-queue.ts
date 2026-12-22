@@ -2,7 +2,7 @@ import { BeforeApplicationShutdown, Injectable, Logger } from '@nestjs/common';
 import { Queue } from 'bullmq';
 import type { ChatRoom, SessionState } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { runAt } from './time';
+import { PURGE_LEAD, runAt } from './time';
 
 export type TimerData = { id: string; state: SessionState; deadline: number };
 type Schedule = Pick<ChatRoom, 'id' | 'sessionState' | 'dueAt'>;
@@ -100,12 +100,15 @@ export class SessionQueue implements BeforeApplicationShutdown {
   private async enqueue({ id, sessionState: state, dueAt }: Schedule) {
     if (!this.connected || !dueAt) return;
     const deadline = dueAt.getTime();
+    const start = runAt(state, deadline);
+    // Redis may still hold a pre-upgrade job scheduled at the 7-day deadline.
+    const jobId = `${id}-${state}-${deadline}`;
     await this.queue.add(
       'session',
       { id: String(id), state, deadline },
       {
-        jobId: `${id}-${state}-${deadline}`,
-        delay: Math.max(0, runAt(state, deadline) - Date.now()),
+        jobId: state === 'CLOSED' ? `${jobId}-${start}` : jobId,
+        delay: Math.max(0, start - Date.now()),
       },
     );
   }
@@ -136,13 +139,22 @@ export class SessionQueue implements BeforeApplicationShutdown {
   // An indexed, durable deadline survives a crash before enqueue, or Redis data loss.
   private async restore(all: boolean) {
     try {
-      const dueAt = all
-        ? { not: null }
-        : { lte: new Date(Date.now() + 60_000) };
+      const soon = Date.now() + 60_000;
+      const upcoming = all
+        ? { dueAt: { not: null } }
+        : {
+            OR: [
+              { dueAt: { lte: new Date(soon) } },
+              {
+                sessionState: 'CLOSED' as const,
+                dueAt: { lte: new Date(soon + PURGE_LEAD) },
+              },
+            ],
+          };
       let after = 0n;
       while (this.connected) {
         const rows = await this.db.chatRoom.findMany({
-          where: { id: { gt: after }, dueAt },
+          where: { id: { gt: after }, ...upcoming },
           orderBy: { id: 'asc' },
           select,
           take: 100,

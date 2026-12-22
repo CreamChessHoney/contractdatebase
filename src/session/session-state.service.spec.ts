@@ -1,6 +1,6 @@
 import type { SessionQueue } from './session-queue';
 import type { PrismaService } from '../prisma/prisma.service';
-import { lastExpiredEventDate, RETENTION, times } from './time';
+import { lastExpiredEventDate, RETENTION, runAt, times } from './time';
 jest.mock('../prisma/prisma.service', () => ({ PrismaService: class {} }));
 import type { SessionState } from '../generated/prisma/client';
 import { SessionStateService } from './session-state.service';
@@ -48,13 +48,16 @@ describe('SessionStateService', () => {
     ['ADULT', 13],
     ['HIGH_SCHOOL', 11],
   ] as const)(
-    '만료 기록이 없는 %s 방도 이벤트 종료 7일 경계에서만 파기한다',
+    '만료 기록이 없는 %s 방도 이벤트 종료 7일 시한 10분 전부터 파기한다',
     (track, hour) => {
-      const deadline = Date.UTC(2026, 11, 25, hour) + RETENTION;
-      expect(lastExpiredEventDate(track, deadline - 1)).toEqual(
+      const deadline = Date.UTC(2027, 0, 1, hour);
+      const start = deadline - 10 * 60_000;
+      expect(Date.UTC(2026, 11, 25, hour) + RETENTION).toBe(deadline);
+      expect(runAt('CLOSED', deadline)).toBe(start);
+      expect(lastExpiredEventDate(track, start - 1)).toEqual(
         new Date('2026-12-24'),
       );
-      expect(lastExpiredEventDate(track, deadline)).toEqual(
+      expect(lastExpiredEventDate(track, start)).toEqual(
         new Date('2026-12-25'),
       );
     },
