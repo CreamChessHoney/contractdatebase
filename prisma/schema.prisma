@@ -205,6 +205,7 @@ model Report {
   target   User     @relation("ReportTarget", fields: [targetId], references: [id])
   room     ChatRoom @relation(fields: [roomId], references: [id])
 
+  @@unique([roomId, reporterId])
   @@map("reports")
 }
 
