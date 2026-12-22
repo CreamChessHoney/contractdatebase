@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { INestApplication } from '@nestjs/common';
+import { ForbiddenException, type INestApplication } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
@@ -192,5 +192,92 @@ integration('트랙 격리 (MySQL)', () => {
     await scope.run('ADULT', async () => {
       await expect(db.$queryRaw`SELECT 1`).rejects.toThrow();
     });
+  });
+  it('인증 문맥의 Prisma 커서를 최상위와 중첩 목록 모두 거절하고 ID 범위 조건은 허용한다', async () => {
+    await scope.run('ADULT', async () => {
+      await expect(
+        db.user.findMany({ cursor: { id: student }, take: 2 }),
+      ).rejects.toThrow(ForbiddenException);
+      await expect(
+        db.user.findUnique({
+          where: { id: adult },
+          include: { tickets: { cursor: { id: ticketId }, take: 2 } },
+        }),
+      ).rejects.toThrow(ForbiddenException);
+      const rows = await db.user.findMany({
+        where: { id: { in: [adult, student], lt: student + 1n } },
+        orderBy: { id: 'desc' },
+        select: { id: true },
+      });
+      expect(rows).toEqual([{ id: adult }]);
+    });
+    expect(
+      await db.user.findMany({
+        where: { id: student },
+        cursor: { id: student },
+      }),
+    ).toHaveLength(1);
+  });
+
+  it('다른 트랙이 집계되는 관계 건수 정렬을 최상위와 중첩 목록 모두 거절한다', async () => {
+    const orderBy = { applications: { _count: 'desc' } } as const;
+    await scope.run('ADULT', async () => {
+      await expect(db.ticket.findMany({ orderBy })).rejects.toThrow(
+        ForbiddenException,
+      );
+      await expect(
+        db.user.findMany({
+          select: { tickets: { orderBy: [orderBy, { id: 'asc' }] } },
+        }),
+      ).rejects.toThrow(ForbiddenException);
+      await expect(
+        db.ticket.findMany({
+          orderBy: { host: { tickets: { _count: 'desc' } } },
+        }),
+      ).rejects.toThrow(ForbiddenException);
+      const groups = await db.ticket.groupBy({
+        by: ['track'],
+        where: { id: ticketId },
+        orderBy: { _count: { id: 'desc' } },
+        _count: { id: true },
+      });
+      expect(groups).toEqual([{ track: 'ADULT', _count: { id: 1 } }]);
+    });
+  });
+
+  it('every 조건이 비어 있으면 정상 지원서가 있는 티켓도 반환한다', async () => {
+    const guest = await db.user.create({
+      data: { kakaoId: key + 'C', nickname: 'C', gender: 'F', track: 'ADULT' },
+    });
+    const application = await db.application.create({
+      data: { ticketId, guestId: guest.id, answers: [], message: '지원' },
+    });
+    try {
+      await scope.run('ADULT', async () => {
+        for (const every of [
+          {},
+          { status: undefined },
+          { status: 'PENDING' as const },
+          { AND: [] },
+        ]) {
+          expect(
+            await db.ticket.count({
+              where: { id: ticketId, applications: { every } },
+            }),
+          ).toBe(1);
+        }
+        expect(
+          await db.ticket.count({
+            where: {
+              id: ticketId,
+              applications: { every: { status: 'CLOSED' } },
+            },
+          }),
+        ).toBe(0);
+      });
+    } finally {
+      await db.application.delete({ where: { id: application.id } });
+      await db.user.delete({ where: { id: guest.id } });
+    }
   });
 });
