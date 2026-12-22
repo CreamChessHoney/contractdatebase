@@ -13,7 +13,7 @@ import {
   SessionStateService,
   type SessionTrigger,
 } from './session-state.service';
-import { RETENTION } from './time';
+import { lastExpiredEventDate, RETENTION } from './time';
 
 const transitions: Partial<Record<SessionState, SessionTrigger>> = {
   MATCHED: 'CHECKIN_TIMEOUT',
@@ -27,7 +27,9 @@ export class Timers implements OnModuleInit, OnModuleDestroy {
   private worker: Worker<TimerData>;
   private interval: NodeJS.Timeout;
   private started = false;
-  private sweeping = false;
+  private stopping = false;
+  private sweep?: Promise<void>;
+  private readonly active = new Set<Promise<void>>();
 
   constructor(
     private readonly db: PrismaService,
@@ -38,7 +40,12 @@ export class Timers implements OnModuleInit, OnModuleDestroy {
   onModuleInit() {
     this.worker = new Worker<TimerData>(
       this.queue.name,
-      ({ data }) => this.run(BigInt(data.id), data.state, data.deadline),
+      ({ data }) => {
+        if (this.stopping) return Promise.resolve();
+        const task = this.run(BigInt(data.id), data.state, data.deadline);
+        this.active.add(task);
+        return task.finally(() => this.active.delete(task));
+      },
       { connection: this.queue.connection },
     );
     this.worker.on('error', (err) => this.logger.error(err.message));
@@ -56,20 +63,33 @@ export class Timers implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy() {
+    this.stopping = true;
     clearInterval(this.interval);
     await this.worker.close(!this.started || !this.queue.connected);
+    await Promise.allSettled([...this.active, this.sweep]);
   }
 
   // A room may be closed by a separate application flow or Redis may be offline.
   // Bound each pass, repeat the eligibility check on deletion and leave reports intact.
-  async purgeOverdue() {
-    if (this.sweeping) return;
-    this.sweeping = true;
+  purgeOverdue(): Promise<void> {
+    if (this.stopping) return Promise.resolve();
+    this.sweep ??= this.purgeBatch().finally(() => {
+      this.sweep = undefined;
+    });
+    return this.sweep;
+  }
+
+  private async purgeBatch() {
     try {
+      const now = Date.now();
+      const fallback = (['ADULT', 'HIGH_SCHOOL'] as const).map((track) => ({
+        expiresAt: null,
+        ticket: { track, eventDate: { lte: lastExpiredEventDate(track, now) } },
+      }));
       const expired = {
-        sessionState: 'CLOSED',
-        expiresAt: { lte: new Date(Date.now() - RETENTION) },
-      } as const;
+        sessionState: 'CLOSED' as const,
+        OR: [{ expiresAt: { lte: new Date(now - RETENTION) } }, ...fallback],
+      };
       const rooms = await this.db.chatRoom.findMany({
         where: { ...expired, messages: { some: {} } },
         select: { id: true },
@@ -85,8 +105,6 @@ export class Timers implements OnModuleInit, OnModuleDestroy {
         });
     } catch {
       this.logger.error('만료 메시지 파기 실패. 다음 주기에 재시도합니다');
-    } finally {
-      this.sweeping = false;
     }
   }
 

@@ -64,7 +64,7 @@ describe('Redis 연결 전 장애 복구', () => {
   afterEach(async () => {
     jest.useRealTimers();
     await worker.onModuleDestroy();
-    await queue.onApplicationShutdown();
+    await queue.beforeApplicationShutdown();
     redis.removeAllListeners();
     jest.restoreAllMocks();
     jest.clearAllMocks();
@@ -129,7 +129,7 @@ describe('Redis 연결 전 장애 복구', () => {
     jest.useFakeTimers();
     rejectStartup(new Error('Command timed out'));
     await jest.advanceTimersByTimeAsync(0);
-    await queue.onApplicationShutdown();
+    await queue.beforeApplicationShutdown();
     await jest.advanceTimersByTimeAsync(60000);
     expect(Queue).toHaveBeenCalledTimes(1);
     expect(add).not.toHaveBeenCalled();
@@ -145,7 +145,7 @@ describe('Redis 연결 전 장애 복구', () => {
     ready();
     await new Promise((resolve) => setImmediate(resolve));
     const closed = jest.fn();
-    const shutdown = queue.onApplicationShutdown().then(closed);
+    const shutdown = queue.beforeApplicationShutdown().then(closed);
     await new Promise((resolve) => setImmediate(resolve));
     expect(closed).not.toHaveBeenCalled();
     finish();

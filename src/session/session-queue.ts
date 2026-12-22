@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnApplicationShutdown } from '@nestjs/common';
+import { BeforeApplicationShutdown, Injectable, Logger } from '@nestjs/common';
 import { Queue } from 'bullmq';
 import type { ChatRoom, SessionState } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -8,7 +8,7 @@ type Schedule = Pick<ChatRoom, 'id' | 'sessionState' | 'dueAt'>;
 const select = { id: true, sessionState: true, dueAt: true };
 
 @Injectable()
-export class SessionQueue implements OnApplicationShutdown {
+export class SessionQueue implements BeforeApplicationShutdown {
   readonly connection = {
     host: process.env.REDIS_HOST ?? '127.0.0.1',
     port: Number(process.env.REDIS_PORT ?? 6379),
@@ -17,16 +17,23 @@ export class SessionQueue implements OnApplicationShutdown {
     process.env.SESSION_QUEUE ||
     'oneul-session-' + new URL(process.env.DATABASE_URL!).pathname.slice(1);
   private readonly logger = new Logger(SessionQueue.name);
-  private readonly queue: Queue<TimerData>;
-  private recovering = false;
+  private queue: Queue<TimerData>;
+  private recovery?: Promise<void>;
+  private retry?: NodeJS.Timeout;
+  private retryDelay = 1000;
+  private stopping = false;
   private ready = false;
 
   get connected() {
-    return this.ready;
+    return this.ready && !this.stopping;
   }
 
   constructor(private readonly db: PrismaService) {
-    this.queue = new Queue<TimerData>(this.name, {
+    this.queue = this.connect();
+  }
+
+  private connect() {
+    const queue = new Queue<TimerData>(this.name, {
       connection: {
         ...this.connection,
         enableOfflineQueue: false,
@@ -40,33 +47,57 @@ export class SessionQueue implements OnApplicationShutdown {
         backoff: { type: 'exponential', delay: 1000 },
       },
     });
-    this.queue.on('error', (err) => this.logger.error(err.message));
-    // add() waits for the first handshake even with the offline queue disabled.
-    // Do not let an unavailable Redis hold an already committed HTTP request.
+    queue.on('error', (err) => this.logger.error(err.message));
     const onReady = () => {
+      if (this.stopping || this.queue !== queue) return;
+      this.retryDelay = 1000;
       this.ready = true;
       void this.recover(true);
     };
-    void this.queue
-      .getBackend()
-      .client.then((client) => {
+    // add() waits for the first handshake even with the offline queue disabled.
+    // Keep the handshake and any retries off the committed HTTP request path.
+    void queue.getBackend().client.then(
+      (client) => {
+        if (this.stopping || this.queue !== queue) return;
         client.on('close', () => {
-          this.ready = false;
+          if (this.queue === queue) this.ready = false;
         });
         client.on('ready', onReady);
         onReady();
-      })
-      .catch(() => this.logger.warn('세션 예약 큐 연결 실패'));
+      },
+      () => this.retryInitialization(queue),
+    );
+    return queue;
   }
 
-  async onApplicationShutdown() {
-    // Workers shut down first. A disconnected producer cannot send a graceful QUIT.
+  // A rejected BullMQ initialization promise cannot recover on Redis "ready".
+  private async retryInitialization(queue: Queue<TimerData>) {
+    if (this.stopping || this.queue !== queue) return;
+    this.ready = false;
+    this.logger.warn('세션 예약 큐 초기화 실패. 다시 연결합니다');
+    try {
+      await queue.getBackend().close(true);
+    } catch {
+      this.logger.warn('초기화에 실패한 큐 연결 정리 실패');
+    }
+    if (this.stopping) return;
+    this.retry = setTimeout(() => {
+      this.queue = this.connect();
+    }, this.retryDelay);
+    this.retryDelay = Math.min(this.retryDelay * 2, 30000);
+  }
+
+  // Nest runs this after worker shutdown and before Prisma disconnects.
+  async beforeApplicationShutdown() {
+    this.stopping = true;
+    clearTimeout(this.retry);
+    await this.recovery;
     await this.queue.getBackend().close(!this.ready);
     this.ready = false;
   }
 
   private async enqueue({ id, sessionState: state, dueAt }: Schedule) {
-    if (!this.ready || !dueAt) return;
+    if (!this.connected || !dueAt) return;
     const deadline = dueAt.getTime();
     await this.queue.add(
       'session',
@@ -80,6 +111,7 @@ export class SessionQueue implements OnApplicationShutdown {
 
   /** Call only after commit. A Redis outage must not change the API result. */
   async schedule(id: bigint) {
+    if (!this.connected) return;
     try {
       const room = await this.db.chatRoom.findUnique({ where: { id }, select });
       if (room) await this.enqueue(room);
@@ -88,16 +120,26 @@ export class SessionQueue implements OnApplicationShutdown {
     }
   }
 
+  recover(all = false): Promise<void> {
+    if (!this.connected) return Promise.resolve();
+    if (this.recovery) {
+      if (!all) return this.recovery;
+      return this.recovery.then(() => this.recover(true));
+    }
+    this.recovery = this.restore(all).finally(() => {
+      this.recovery = undefined;
+    });
+    return this.recovery;
+  }
+
   // An indexed, durable deadline survives a crash before enqueue, or Redis data loss.
-  async recover(all = false) {
-    if (!this.ready || this.recovering) return;
-    this.recovering = true;
+  private async restore(all: boolean) {
     try {
       const dueAt = all
         ? { not: null }
         : { lte: new Date(Date.now() + 60_000) };
       let after = 0n;
-      for (;;) {
+      while (this.connected) {
         const rows = await this.db.chatRoom.findMany({
           where: { id: { gt: after }, dueAt },
           orderBy: { id: 'asc' },
@@ -110,8 +152,6 @@ export class SessionQueue implements OnApplicationShutdown {
       }
     } catch {
       this.logger.warn('세션 예약 복구를 다음 주기에 재시도합니다');
-    } finally {
-      this.recovering = false;
     }
   }
 }
