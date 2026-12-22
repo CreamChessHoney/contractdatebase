@@ -1,5 +1,5 @@
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
-import { connectAsync, type MqttClient } from 'mqtt';
+import { connectAsync, ErrorWithReasonCode, type MqttClient } from 'mqtt';
 
 export type ChatMessagePayload = {
   type: 'CHAT_MESSAGE';
@@ -80,6 +80,9 @@ export class MqttService implements OnModuleDestroy {
         }),
       ]);
     } catch (error) {
+      // A negative PUBACK belongs to this packet. Other rooms may still be
+      // waiting for acknowledgements on the same healthy connection.
+      if (error instanceof ErrorWithReasonCode) throw error;
       if (this.connection === pending) {
         this.connection = undefined;
         await client.endAsync(true);
