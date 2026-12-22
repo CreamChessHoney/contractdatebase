@@ -2,6 +2,10 @@ import { BadRequestException } from '@nestjs/common';
 import type { SessionState, Track } from '../generated/prisma/client';
 
 const MINUTE = 60_000;
+export const RETENTION = 7 * 24 * 60 * MINUTE;
+// The persisted CLOSED deadline is the latest allowed completion time.
+// Leave room for BullMQ retries and the independent 30-second MySQL sweep.
+export const PURGE_LEAD = 10 * MINUTE;
 const CHECK_IN_GRACE = 20 * MINUTE;
 export const CHECK_IN_WINDOW = 30 * MINUTE + CHECK_IN_GRACE;
 // A worker on another instance cannot see a check-in waiting for a DB
@@ -14,20 +18,24 @@ export const CHECK_IN_TRANSACTION = {
 } as const;
 
 export function runAt(state: SessionState, deadline: number) {
+  if (state === 'CLOSED') return deadline - PURGE_LEAD;
   return state === 'MATCHED'
     ? deadline + CHECK_IN_TRANSACTION.maxWait + CHECK_IN_TRANSACTION.timeout
     : deadline;
 }
 
 export const VOTE_WINDOW = 30 * MINUTE;
-export const RETENTION = 7 * 24 * 60 * MINUTE;
 const END_HOUR: Record<Track, number> = { HIGH_SCHOOL: 20, ADULT: 22 };
 
+export function purgeCutoff(now: number) {
+  return new Date(now - RETENTION + PURGE_LEAD);
+}
+
 // A PRE_CHAT may be closed without ever receiving a contract expiry.
-// Return the latest event DATE whose scheduled end is past retention.
+// Return the latest event DATE whose scheduled end is eligible for deletion.
 export function lastExpiredEventDate(track: Track, now: number) {
   const endUtc = (END_HOUR[track] - 9) * 60 * MINUTE;
-  const date = new Date(now - RETENTION - endUtc);
+  const date = new Date(purgeCutoff(now).getTime() - endUtc);
   date.setUTCHours(0, 0, 0, 0);
   return date;
 }
