@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { connectAsync, type MqttClient } from 'mqtt';
 import { MqttService, type ChatMessagePayload } from './mqtt.service';
 
-jest.mock('mqtt', () => ({ connectAsync: jest.fn(), connect: jest.fn() }));
+jest.mock('mqtt', () => ({ connectAsync: jest.fn() }));
 
 describe('MQTT 서버 발행', () => {
   const previous = process.env.MQTT_PASSWORD;
