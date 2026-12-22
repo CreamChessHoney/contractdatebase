@@ -1,8 +1,11 @@
+import type { PrismaService } from '../prisma/prisma.service';
+import { times } from './time';
+jest.mock('../prisma/prisma.service', () => ({ PrismaService: class {} }));
 import type { SessionState } from '../generated/prisma/client';
 import { SessionStateService } from './session-state.service';
 
 describe('SessionStateService', () => {
-  const service = new SessionStateService();
+  const service = new SessionStateService({} as PrismaService);
 
   /**
    * 명시 테이블 — 구현의 CHAT_OPEN_STATES와 독립적으로 정답을 고정한다.
@@ -28,11 +31,22 @@ describe('SessionStateService', () => {
     );
   });
 
-  describe('transition', () => {
-    it('미구현 — rejected promise로 NotImplementedException', async () => {
-      await expect(service.transition(1n, 'CONFIRM')).rejects.toThrow(
-        'issue #27',
-      );
-    });
+  it.each([
+    ['ADULT', 13],
+    ['HIGH_SCHOOL', 11],
+  ] as const)('KST 마감 %s', (track, hour) => {
+    const result = times(new Date('2026-12-25'), '12:00~17:00', track);
+    expect(result.expiresAt.getUTCHours()).toBe(hour);
+    expect(result.dueAt.toISOString()).toBe('2026-12-25T03:20:00.000Z');
+  });
+
+  it.each([
+    '12:00~오류',
+    '24:00~25:00',
+    '12:30~12:15',
+    '12:00~12:00',
+    '21:55~22:00',
+  ])('잘못된 약속 시간 %s 거절', (range) => {
+    expect(() => times(new Date('2026-12-25'), range, 'ADULT')).toThrow();
   });
 });
