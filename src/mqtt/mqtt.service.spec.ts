@@ -1,8 +1,12 @@
 import { EventEmitter } from 'node:events';
-import { connectAsync, type MqttClient } from 'mqtt';
+import { connectAsync, ErrorWithReasonCode, type MqttClient } from 'mqtt';
 import { MqttService, type ChatMessagePayload } from './mqtt.service';
 
-jest.mock('mqtt', () => ({ connectAsync: jest.fn() }));
+jest.mock('mqtt', () => ({
+  ErrorWithReasonCode:
+    jest.requireActual<typeof import('mqtt')>('mqtt').ErrorWithReasonCode,
+  connectAsync: jest.fn(),
+}));
 
 describe('MQTT 서버 발행', () => {
   const previous = process.env.MQTT_PASSWORD;
@@ -64,6 +68,24 @@ describe('MQTT 서버 발행', () => {
     expect(connect).toHaveBeenCalledTimes(2);
     expect(client.publishAsync).toHaveBeenCalledTimes(1);
   });
+  it('한 방의 PUBACK 거절이 동시에 발행 중인 다른 방의 연결을 끊지 않는다', async () => {
+    const denied = new ErrorWithReasonCode('Not authorized', 135);
+    let acknowledge!: () => void;
+    client.publishAsync.mockRejectedValueOnce(denied).mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        acknowledge = resolve;
+      }),
+    );
+    const first = service.publish(payload);
+    const second = service.publish({ ...payload, roomId: '22' });
+    await expect(first).rejects.toBe(denied);
+    acknowledge();
+    await expect(second).resolves.toBeUndefined();
+    expect(client.endAsync).not.toHaveBeenCalled();
+    await service.publish(payload);
+    expect(connect).toHaveBeenCalledTimes(1);
+  });
+
   it('PUBACK이 오지 않으면 대기를 끝내고 정체된 연결을 닫는다', async () => {
     jest.useFakeTimers();
     client.publishAsync.mockReturnValueOnce(new Promise(() => {}));
