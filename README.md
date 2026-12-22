@@ -13,7 +13,7 @@
 | Framework | NestJS 11 | 모듈 구조, DI, 가드/파이프 |
 | ORM | Prisma 7 | `prisma.config.ts` + driver adapter(`@prisma/adapter-mariadb`) 방식. schema의 `url` 필드 미사용 |
 | DB | MySQL 8.4 | ENUM/JSON/AUTO_INCREMENT 그대로 사용 |
-| Cache/Queue | Redis 7 | BullMQ(ZSET 지연 큐)용 — 상태 머신 타이머, 다음 단계 |
+| Cache/Queue | Redis 7 | BullMQ 세션 상태 타이머와 재시작 복구 |
 | Auth | 카카오 OAuth + JWT | 서버는 access token 검증만 수행 (API 키 불필요) |
 
 ## 디렉토리 구조
@@ -92,8 +92,9 @@ oneul/
 | `reports` | 세션 단위 신고 | reporter/target 모두 users 참조 |
 | `ledger` | 정산 원장 (차기 시즌) | `idempotency_key` UQ, 스키마만 선정의 |
 
-상태 머신(`PRE_CHAT → MATCHED → ACTIVE_DATE/NO_SHOW → ENDING_PROMPT → EXTENDED/CLOSED`)과
-동시 `CHATTING ≤ 3`, 확정 시 일괄 CLOSED 트랜잭션, Redis 지연 큐 타이머는 **미구현** — 다음 단계.
+예비 대화 승인과 계약 확정, 상태 전이, 기한 복구, 점수 및 파기 정책은
+[매칭과 세션 만료](docs/matching.md)에 정리했다. 실시간 계약 메시지를 받으려면
+[MQTT 브로커](docs/mqtt.md)를 별도로 시작한다.
 
 ## API
 
@@ -103,6 +104,8 @@ oneul/
 | POST | `/api/auth/dev` | - | 개발용 로그인 (`ENABLE_DEV_AUTH=true` 필요) |
 | GET | `/api/users/me` | JWT | 내 프로필 |
 | PATCH | `/api/users/me` | JWT | `nickname`, `adultRole`(ADULT만) 수정 |
+| POST | `/api/applications/:id/accept-chat` | 방장 JWT | 예비 대화 승인 및 방 생성 |
+| POST | `/api/applications/:id/confirm` | 방장 JWT | 계약 확정 및 나머지 지원 마감 |
 
 `user.id`는 BigInt라 응답에서 문자열로 직렬화된다 (`serializeUser`).
 
@@ -110,7 +113,9 @@ oneul/
 
 ```bash
 docker compose up -d        # MySQL :3306, Redis :6379
-npx prisma migrate dev      # 스키마 적용 (shadow DB 권한 부여됨)
+npm ci
+npx prisma generate
+npx prisma migrate deploy   # 저장소에 포함된 마이그레이션 적용
 npm run start:dev           # :3000
 ```
 
@@ -131,9 +136,9 @@ curl -X POST localhost:3000/api/auth/dev -H 'Content-Type: application/json' \
 | `ENABLE_DEV_AUTH` | `true` 시 `/api/auth/dev` 노출 |
 | `PORT` | 기본 3000 |
 
-## 다음 단계
+## 관련 개발 항목
 
 1. Tickets/Applications 모듈 — 티켓 발행, 지원서 제출, 동시 CHATTING ≤ 3 제한
-2. 확정 트랜잭션 — CONFIRMED 전환 + 나머지 일괄 CLOSED + chat_rooms 생성
+2. 확정 트랜잭션 — CONFIRMED 전환 + 나머지 일괄 CLOSED + 계약서 발급
 3. 채팅 — REST 저장 → MQTT `couple/{roomId}/chat` QoS 1 발행
 4. 상태 머신 — BullMQ 지연 큐로 체크인/종료/투표 타임아웃 전이

@@ -160,6 +160,9 @@ model ChatRoom {
   guestId       BigInt       @map("guest_id")
   contractCode  String?      @map("contract_code") @db.VarChar(20)
   sessionState  SessionState @default(PRE_CHAT) @map("session_state")
+  hostCheckedAt  DateTime?    @map("host_checked_at")
+  guestCheckedAt DateTime?    @map("guest_checked_at")
+  dueAt          DateTime?    @map("due_at")
   checkedInAt   DateTime?    @map("checked_in_at")
   expiresAt     DateTime?    @map("expires_at")
   hostVote      Vote         @default(NONE) @map("host_vote")
@@ -174,6 +177,7 @@ model ChatRoom {
   ledger      Ledger[]
 
   @@index([ticketId, sessionState])
+  @@index([dueAt])
   @@map("chat_rooms")
 }
 

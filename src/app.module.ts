@@ -3,6 +3,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
+import { MatchingModule } from './applications/matching.module';
 import { AuthModule } from './auth/auth.module';
 import { MqttModule } from './mqtt/mqtt.module';
 import { PrismaModule } from './prisma/prisma.module';
@@ -24,6 +25,7 @@ import { UsersModule } from './users/users.module';
     PrismaModule,
     MqttModule,
     SessionModule,
+    MatchingModule,
     AuthModule,
     UsersModule,
     ReportsModule,

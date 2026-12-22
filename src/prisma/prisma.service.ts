@@ -1,4 +1,8 @@
-import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import {
+  Injectable,
+  OnApplicationShutdown,
+  OnModuleInit,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaMariaDb } from '@prisma/adapter-mariadb';
 import { PrismaClient } from '../generated/prisma/client';
@@ -6,7 +10,7 @@ import { PrismaClient } from '../generated/prisma/client';
 @Injectable()
 export class PrismaService
   extends PrismaClient
-  implements OnModuleInit, OnModuleDestroy
+  implements OnModuleInit, OnApplicationShutdown
 {
   constructor(config: ConfigService) {
     const url = new URL(config.getOrThrow<string>('DATABASE_URL'));
@@ -26,7 +30,8 @@ export class PrismaService
     await this.$connect();
   }
 
-  async onModuleDestroy() {
+  // Timers and queue recovery must finish before disconnecting the database.
+  async onApplicationShutdown() {
     await this.$disconnect();
   }
 }
