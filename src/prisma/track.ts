@@ -68,11 +68,16 @@ function constraints(track: Track) {
   const user = { track };
   const ticket = { track, host: user };
   const application = { ticket, guest: user };
-  const room = { ticket, host: user, guest: user, application };
+  const participants = { ticket, host: user, guest: user };
+  const room = { ...participants, application };
   return {
     User: user,
     Ticket: ticket,
-    Application: application,
+    // The optional reverse relation can also be read via is/isNot, not only include.
+    Application: {
+      ...application,
+      OR: [{ chatRoom: null }, { chatRoom: { is: participants } }],
+    },
     ChatRoom: room,
     ChatMessage: { room, OR: [{ senderId: null }, { sender: user }] },
     Report: { room, reporter: user, target: user },
