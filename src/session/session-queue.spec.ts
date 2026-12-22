@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { Logger } from '@nestjs/common';
 import { Queue, Worker } from 'bullmq';
 import type { PrismaService } from '../prisma/prisma.service';
@@ -22,6 +23,7 @@ describe('Redis 연결 전 장애 복구', () => {
     },
   } as unknown as PrismaService;
   const add = jest.fn();
+  const redis = new EventEmitter();
   const queueClose = jest.fn();
   const workerClose = jest.fn();
   let ready: () => void;
@@ -37,7 +39,10 @@ describe('Redis 연결 전 장애 복구', () => {
         ({
           add,
           on: jest.fn(),
-          waitUntilReady: () => connecting,
+          getBackend: () => ({
+            client: connecting.then(() => redis),
+            close: queueClose,
+          }),
           close: queueClose,
         }) as unknown as Queue,
     );
@@ -53,7 +58,8 @@ describe('Redis 연결 전 장애 복구', () => {
   });
   afterEach(async () => {
     await worker.onModuleDestroy();
-    await queue.onModuleDestroy();
+    await queue.onApplicationShutdown();
+    redis.removeAllListeners();
     jest.restoreAllMocks();
     jest.clearAllMocks();
     if (original === undefined) delete process.env.DATABASE_URL;
@@ -70,6 +76,17 @@ describe('Redis 연결 전 장애 복구', () => {
       { id: '123', state: 'MATCHED', deadline: room.dueAt.getTime() },
       expect.objectContaining({ jobId: '123-MATCHED-' + room.dueAt.getTime() }),
     );
+  });
+  it('연결 후 다시 끊기면 예약을 보류하고 재접속 시 누락분을 복원한다', async () => {
+    ready();
+    await new Promise((resolve) => setImmediate(resolve));
+    redis.emit('close');
+    add.mockClear();
+    await queue.schedule(room.id);
+    expect(add).not.toHaveBeenCalled();
+    redis.emit('ready');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(add).toHaveBeenCalledTimes(1);
   });
   it('워커가 시작되지 않은 상태에서도 종료를 기다리지 않는다', async () => {
     await worker.onModuleDestroy();

@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnApplicationShutdown } from '@nestjs/common';
 import { Queue } from 'bullmq';
 import type { ChatRoom, SessionState } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -8,7 +8,7 @@ type Schedule = Pick<ChatRoom, 'id' | 'sessionState' | 'dueAt'>;
 const select = { id: true, sessionState: true, dueAt: true };
 
 @Injectable()
-export class SessionQueue implements OnModuleDestroy {
+export class SessionQueue implements OnApplicationShutdown {
   readonly connection = {
     host: process.env.REDIS_HOST ?? '127.0.0.1',
     port: Number(process.env.REDIS_PORT ?? 6379),
@@ -20,6 +20,10 @@ export class SessionQueue implements OnModuleDestroy {
   private readonly queue: Queue<TimerData>;
   private recovering = false;
   private ready = false;
+
+  get connected() {
+    return this.ready;
+  }
 
   constructor(private readonly db: PrismaService) {
     this.queue = new Queue<TimerData>(this.name, {
@@ -39,18 +43,26 @@ export class SessionQueue implements OnModuleDestroy {
     this.queue.on('error', (err) => this.logger.error(err.message));
     // add() waits for the first handshake even with the offline queue disabled.
     // Do not let an unavailable Redis hold an already committed HTTP request.
+    const onReady = () => {
+      this.ready = true;
+      void this.recover(true);
+    };
     void this.queue
-      .waitUntilReady()
-      .then(() => {
-        this.ready = true;
-        return this.recover(true);
+      .getBackend()
+      .client.then((client) => {
+        client.on('close', () => {
+          this.ready = false;
+        });
+        client.on('ready', onReady);
+        onReady();
       })
       .catch(() => this.logger.warn('세션 예약 큐 연결 실패'));
   }
 
-  async onModuleDestroy() {
+  async onApplicationShutdown() {
+    // Workers shut down first. A disconnected producer cannot send a graceful QUIT.
+    await this.queue.getBackend().close(!this.ready);
     this.ready = false;
-    await this.queue.close();
   }
 
   private async enqueue({ id, sessionState: state, dueAt }: Schedule) {

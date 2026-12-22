@@ -52,7 +52,7 @@ export class Timers implements OnModuleInit, OnModuleDestroy {
 
   async onModuleDestroy() {
     clearInterval(this.interval);
-    await this.worker.close(!this.started);
+    await this.worker.close(!this.started || !this.queue.connected);
   }
 
   async run(id: bigint, state: SessionState, deadline: number) {
