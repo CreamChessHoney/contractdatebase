@@ -110,6 +110,11 @@ function predicates(model: Model, input: Args, filters: Filters): Args {
       for (const op of ['some', 'none', 'every']) {
         if (!tests[op]) continue;
         const nested = predicates(child, asArgs(tests[op]), filters);
+        // An empty OR is false. Prisma can drop it when it is nested under
+        // our AND, so retain one always-false branch on every list model.
+        if (Array.isArray(nested.OR)) {
+          nested.OR = [...(nested.OR as unknown[]), { id: { in: [] } }];
+        }
         const visible = { AND: [filters[child], nested] };
         // Prisma drops empty OR branches. Keep the visible predicate even if
         // the caller's filter is empty, so every({}) still matches every row.
