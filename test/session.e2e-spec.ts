@@ -86,6 +86,70 @@ mysql('세션 전이와 만료 처리 (MySQL + Redis)', () => {
     expect((await get()).sessionState).toBe('ACTIVE_DATE');
   });
 
+  it('마감 전에 두 체크인이 기록되면 잠금 대기 후에도 노쇼로 처리하지 않는다', async () => {
+    const dueAt = fromNow(-1000);
+    const arrival = fromNow(-1500);
+    const r = await update({
+      sessionState: 'MATCHED',
+      dueAt,
+      expiresAt: fromNow(DAY),
+      hostCheckedAt: fromNow(-2000),
+      guestCheckedAt: arrival,
+    });
+    await sessions.transition(room.id, 'CHECK_IN');
+    await run(r);
+    expect(await get()).toMatchObject({
+      sessionState: 'ACTIVE_DATE',
+      checkedInAt: arrival,
+    });
+    expect((await user(room.guestId)).noShowCount).toBe(0);
+  });
+
+  it('기한을 넘겨 기록된 도착은 뒤늦게 활성화하지 않는다', async () => {
+    const dueAt = fromNow(-minute);
+    await update({
+      sessionState: 'MATCHED',
+      dueAt,
+      expiresAt: fromNow(DAY),
+      hostCheckedAt: fromNow(-2 * minute),
+      guestCheckedAt: dueAt,
+    });
+    await expect(sessions.transition(room.id, 'CHECK_IN')).rejects.toThrow(
+      ConflictException,
+    );
+  });
+
+  it('이관된 방의 체크인 마감이 만료보다 늦어도 종료 후 체크인할 수 없다', async () => {
+    await update({
+      sessionState: 'MATCHED',
+      dueAt: fromNow(5 * minute),
+      expiresAt: fromNow(-5 * minute),
+    });
+    await expect(sessions.checkIn(room.id, room.hostId)).rejects.toThrow(
+      ConflictException,
+    );
+    expect((await get()).hostCheckedAt).toBeNull();
+  });
+
+  it('만료 시각이 없는 CLOSED 방은 티켓의 이벤트 종료 시각을 기준으로 파기한다', async () => {
+    const where = { roomId: room.id };
+    await db.chatMessage.create({
+      data: { ...where, msgType: 'SYSTEM', content: 'test' },
+    });
+    await update({ sessionState: 'CLOSED', dueAt: null, expiresAt: null });
+    const event = (days: number) =>
+      db.ticket.update({
+        where: { id: room.ticketId },
+        data: { eventDate: fromNow(-days * DAY) },
+      });
+    await event(5);
+    await timers.purgeOverdue();
+    expect(await db.chatMessage.count({ where })).toBe(1);
+    await event(9);
+    await timers.purgeOverdue();
+    expect(await db.chatMessage.count({ where })).toBe(0);
+  });
+
   it.each(['host', 'guest'] as const)(
     '체크인한 %s는 보호하고 상대만 한 번 감점한다',
     async (side) => {
@@ -165,6 +229,23 @@ mysql('세션 전이와 만료 처리 (MySQL + Redis)', () => {
       sessionState: 'EXTENDED',
       dueAt: null,
     });
+  });
+
+  it('마감 전 연장 전이가 끝나지 않은 기존 투표 방도 타임아웃 후 종료한다', async () => {
+    const prompt = await update({
+      sessionState: 'ENDING_PROMPT',
+      expiresAt: fromNow(-DAY),
+      dueAt: fromNow(-minute),
+      hostVote: 'EXTEND',
+      guestVote: 'EXTEND',
+    });
+    await expect(
+      sessions.transition(room.id, 'EXTENSION_AGREED'),
+    ).rejects.toThrow(ConflictException);
+    await run(prompt);
+    await run(prompt);
+    expect((await get()).sessionState).toBe('CLOSED');
+    expect((await user(room.hostId)).mannerScore.toString()).toBe('36.6');
   });
 
   it('한쪽이 END를 고르면 즉시 닫고 점수를 한 번만 반영한다', async () => {
