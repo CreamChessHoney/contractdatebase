@@ -38,14 +38,17 @@ export class AuthService {
 
   async kakaoLogin(dto: KakaoLoginDto) {
     const profile = await this.kakao.fetchProfile(dto.accessToken);
-    return this.login({
-      kakaoId: profile.kakaoId,
-      nickname: dto.nickname ?? profile.nickname,
-      gender: profile.gender ?? dto.gender,
-      birthyear: profile.birthyear,
-      birthday: profile.birthday,
-      ageRange: profile.ageRange,
-    });
+    return this.login(
+      {
+        kakaoId: profile.kakaoId,
+        nickname: dto.nickname ?? profile.nickname,
+        gender: profile.gender ?? dto.gender,
+        birthyear: profile.birthyear,
+        birthday: profile.birthday,
+        ageRange: profile.ageRange,
+      },
+      profile.eligibleForBadge ? (dto.verifyEmail ?? undefined) : false,
+    );
   }
 
   /** 카카오 앱 키 없이 로컬에서 플로우를 테스트하는 개발 전용 로그인 */
@@ -59,15 +62,21 @@ export class AuthService {
     return this.login(dto);
   }
 
-  private async login(fields: SignupFields) {
+  private async login(fields: SignupFields, badge?: boolean) {
     const track = resolveTrack(fields);
     if (!track)
       throw new ForbiddenException(
         '연령을 확인할 수 없습니다. 생년월일 제공에 동의해 주세요',
       );
-    const user = await this.upsertUser(fields, track);
+    let user = await this.upsertUser(fields, track);
     if (user.track !== track)
       throw new ForbiddenException('기존 가입 정보와 연령 구분이 다릅니다');
+    if (badge !== undefined && badge !== user.isVerified) {
+      user = await this.prisma.user.update({
+        where: { id: user.id },
+        data: { isVerified: badge },
+      });
+    }
     const tokens = await this.sessions.open({ ...fields, id: user.id, track });
     return { ...tokens, user: serializeUser(user) };
   }

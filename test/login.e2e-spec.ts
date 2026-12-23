@@ -69,6 +69,7 @@ mysql('로그인, 갱신, 로그아웃', () => {
     await db.user.deleteMany({ where: { kakaoId: String(uid) } });
     process.env.KAKAO_APP_ID = '12345';
     delete process.env.LOGIN_RATE_LIMIT;
+    delete process.env.KAKAO_BADGE_DOMAINS;
   });
   afterAll(async () => {
     await app.close();
@@ -112,6 +113,88 @@ mysql('로그인, 갱신, 로그아웃', () => {
     await login().expect(403);
     expect(await db.user.count({ where: { kakaoId: String(uid) } })).toBe(0);
   });
+  it('음력 생일을 양력으로 간주해 만 19세 경계를 판정하지 않는다', async () => {
+    const birthyear = String(
+      new Date(Date.now() + 9 * 3600000).getUTCFullYear() - 19,
+    );
+    kakao(info, {
+      id: uid,
+      kakao_account: {
+        gender: 'male',
+        birthyear,
+        birthday: '0101',
+        birthday_type: 'LUNAR',
+      },
+    });
+    await login().expect(403);
+  });
+  it('배지는 신청과 카카오 인증 및 허용 도메인이 모두 필요하고 동의가 사라지면 회수한다', async () => {
+    const account = {
+      ...profile.kakao_account,
+      email: 'person@Example.ac.kr',
+      email_needs_agreement: false,
+      is_email_valid: true,
+      is_email_verified: true,
+    };
+    const requestBadge = (verifyEmail: boolean) =>
+      post('kakao', {
+        accessToken: 'test-kakao',
+        verifyEmail,
+        isVerified: true,
+        email: 'fake@company.test',
+      });
+    kakao(info, { id: uid, kakao_account: account });
+    delete process.env.KAKAO_BADGE_DOMAINS;
+    expect((await requestBadge(true).expect(200)).body).toMatchObject({
+      user: { isVerified: false },
+    });
+    process.env.KAKAO_BADGE_DOMAINS = 'company.test, example.ac.kr';
+    expect((await login().expect(200)).body).toMatchObject({
+      user: { isVerified: false },
+    });
+    const approved = await requestBadge(true).expect(200);
+    expect(approved.body).toMatchObject({ user: { isVerified: true } });
+    expect(approved.text).not.toContain(account.email);
+    expect((await login().expect(200)).body).toMatchObject({
+      user: { isVerified: true },
+    });
+    expect((await requestBadge(false).expect(200)).body).toMatchObject({
+      user: { isVerified: false },
+    });
+    await requestBadge(true).expect(200);
+    account.email_needs_agreement = true;
+    expect((await login().expect(200)).body).toMatchObject({
+      user: { isVerified: false },
+    });
+  });
+  it.each([
+    { is_email_valid: false },
+    { is_email_verified: false },
+    { email: 'person@example.ac.kr.invalid' },
+    { email: 'person@otherexample.ac.kr' },
+  ])(
+    '유효성 또는 도메인 근거가 없으면 배지를 제공하지 않는다 %j',
+    async (invalid) => {
+      process.env.KAKAO_BADGE_DOMAINS = 'example.ac.kr';
+      kakao(info, {
+        id: uid,
+        kakao_account: {
+          ...profile.kakao_account,
+          email: 'person@example.ac.kr',
+          is_email_valid: true,
+          is_email_verified: true,
+          ...invalid,
+        },
+      });
+      const response = await post('kakao', {
+        accessToken: 'test-kakao',
+        verifyEmail: true,
+        isVerified: true,
+        email: 'fake@example.ac.kr',
+      }).expect(200);
+      expect(response.body).toMatchObject({ user: { isVerified: false } });
+    },
+  );
   it('기존 트랙과 카카오의 연령이 다르면 토큰을 발급하지 않는다', async () => {
     await db.user.create({
       data: {

@@ -1,5 +1,6 @@
 import { Gender } from '../../generated/prisma/client';
 import {
+  IsBoolean,
   IsEnum,
   IsNotEmpty,
   IsOptional,
@@ -26,4 +27,8 @@ export class KakaoLoginDto {
   @IsOptional()
   @IsEnum(Gender)
   gender?: Gender;
+
+  @IsOptional()
+  @IsBoolean()
+  verifyEmail?: boolean;
 }

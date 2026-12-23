@@ -18,6 +18,9 @@ KAKAO_REST_API_KEY=
 KAKAO_CLIENT_SECRET=
 KAKAO_REDIRECT_URI=
 
+# Optional. Exact domains of verified Kakao account email addresses.
+KAKAO_BADGE_DOMAINS=
+
 # Generated once. Back up separately and keep private.
 PUBLIC
 for key in MYSQL_ROOT_PASSWORD MYSQL_PASSWORD JWT_SECRET ADMIN_TOKEN MQTT_PASSWORD MQTT_ADMIN_PASSWORD; do

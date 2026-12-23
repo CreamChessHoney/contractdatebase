@@ -1,4 +1,5 @@
 import {
+  IsBoolean,
   IsString,
   Matches,
   MaxLength,
@@ -25,4 +26,8 @@ export class KakaoCodeDto {
   @IsOptional()
   @IsEnum(Gender)
   gender?: Gender;
+
+  @IsOptional()
+  @IsBoolean()
+  verifyEmail?: boolean;
 }

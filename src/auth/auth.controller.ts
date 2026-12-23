@@ -52,6 +52,7 @@ export class AuthController {
       accessToken,
       nickname: dto.nickname,
       gender: dto.gender,
+      verifyEmail: dto.verifyEmail,
     });
   }
 

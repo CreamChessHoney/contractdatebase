@@ -12,6 +12,7 @@ export interface KakaoProfile {
   birthyear?: string;
   birthday?: string;
   ageRange?: string;
+  eligibleForBadge: boolean;
 }
 
 interface KakaoUser {
@@ -21,8 +22,29 @@ interface KakaoUser {
     gender?: string;
     birthyear?: string;
     birthday?: string;
+    birthday_type?: string;
     age_range?: string;
+    email?: string;
+    is_email_valid?: boolean;
+    is_email_verified?: boolean;
+    email_needs_agreement?: boolean;
   };
+}
+
+// Use the provider's verification result. Never persist an email or trust a client address.
+function badgeEligible(account: NonNullable<KakaoUser['kakao_account']>) {
+  if (
+    account.email_needs_agreement ||
+    account.is_email_valid !== true ||
+    account.is_email_verified !== true ||
+    typeof account.email !== 'string'
+  )
+    return false;
+  const domain = /^[^@\s]+@([^@\s]+)$/.exec(account.email)?.[1].toLowerCase();
+  if (!domain) return false;
+  return (process.env.KAKAO_BADGE_DOMAINS ?? '')
+    .split(',')
+    .some((item) => item.trim().toLowerCase() === domain);
 }
 
 @Injectable()
@@ -82,8 +104,13 @@ export class KakaoService {
             ? 'F'
             : undefined,
       birthyear: account.birthyear,
-      birthday: account.birthday,
+      // resolveTrack and session expiry use Gregorian calendar dates.
+      birthday:
+        !account.birthday_type || account.birthday_type === 'SOLAR'
+          ? account.birthday
+          : undefined,
       ageRange: account.age_range,
+      eligibleForBadge: badgeEligible(account),
     };
   }
 }
