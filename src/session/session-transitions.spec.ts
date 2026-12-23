@@ -180,6 +180,40 @@ describe('세션 전이와 체크인 경계', () => {
     },
   );
 
+  it.each([
+    ['21:59:59.900', '22:00:00.100', '22:30:00'],
+    ['22:00:04.900', '22:00:05.100', '22:30:05'],
+  ])(
+    '투표 시작 전 %s에 접수된 END는 DB 대기 중 투표가 시작돼도 거절한다',
+    async (received, read, deadline) => {
+      jest.useFakeTimers({ now: kst(received) });
+      const { service, write } = setup({
+        sessionState: 'ENDING_PROMPT',
+        dueAt: kst(deadline),
+      });
+      const vote = service.vote(1n, 11n, 'END');
+      jest.setSystemTime(kst(read));
+      await expect(vote).rejects.toThrow(ConflictException);
+      expect(write).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['22:00:05', '22:30:04.999'])(
+    '워커가 5초 늦게 연 투표에서 %s에 접수한 첫 표를 허용한다',
+    async (at) => {
+      jest.useFakeTimers({ now: kst(at) });
+      const { service, write } = setup({
+        sessionState: 'ENDING_PROMPT',
+        dueAt: kst('22:30:05'),
+      });
+      await expect(service.vote(1n, 11n, 'EXTEND')).resolves.toBe(
+        'ENDING_PROMPT',
+      );
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(write.mock.calls[0][0].data).toEqual({ hostVote: 'EXTEND' });
+    },
+  );
+
   it('진행 중인 체크인의 7초 대기 구간에는 노쇼를 확정하지 않는다', async () => {
     jest.useFakeTimers({ now: kst('12:20:06.999') });
     const { service, tx, write } = setup({});

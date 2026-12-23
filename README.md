@@ -108,10 +108,23 @@ oneul/
 | GET | `/api/tickets` | JWT | 같은 트랙 목록 (`status`, `eventDate`, `region` 필터) |
 | GET | `/api/tickets/:id` | JWT | 상세 및 지원 수 `applicationCount` |
 | PATCH | `/api/tickets/:id/cancel` | 방장 JWT | OPEN 티켓 취소 및 연결된 지원·예비 대화 종료 |
+| POST | `/api/tickets/:id/applications` | 지원자 JWT | 질문별 O/X `answers`와 50자 이내 `message` 제출 |
+| GET | `/api/tickets/:id/applications` | 방장 JWT | 티켓에 들어온 지원서 목록 |
+| GET | `/api/applications/me` | 지원자 JWT | 내 지원 현황 |
 | POST | `/api/applications/:id/accept-chat` | 방장 JWT | 예비 대화 승인 및 방 생성 |
+| POST | `/api/applications/:id/close` | 참여자 JWT | 지원서와 연결된 예비 대화 종료 |
 | POST | `/api/applications/:id/confirm` | 방장 JWT | 계약 확정 및 나머지 지원 마감 |
+| GET | `/api/chat-rooms` | JWT | 내가 참여한 방 목록 |
+| GET | `/api/chat-rooms/:id` | 참여자 JWT | 세션 상태, 계약 번호, 종료 시각, 상대 프로필 |
+| GET | `/api/chat-rooms/:id/messages` | 참여자 JWT | 최신순 메시지. 다음 페이지의 `cursor`에 `nextCursor` 사용. `limit`은 1~100, 기본 30 |
+| POST | `/api/chat-rooms/:id/messages` | 참여자 JWT | `{ content }` 저장 후 MQTT 발행 |
+| POST | `/api/chat-rooms/:id/check-in` | 참여자 JWT | 본인 도착 기록. 양쪽 모두 도착하면 세션 활성화 |
+| POST | `/api/chat-rooms/:id/vote` | 참여자 JWT | `vote`에 `END` 또는 `EXTEND` 제출 |
+| POST | `/api/chat-rooms/:id/reports` | 참여자 JWT | `{ reason }`으로 상대 신고 |
+| GET | `/api/admin/reports` | 운영자 토큰 | 미처리 신고 목록 |
+| PATCH | `/api/admin/reports/:id` | 운영자 토큰 | 처리 시각 기록 |
 
-`user.id`는 BigInt라 응답에서 문자열로 직렬화된다 (`serializeUser`).
+응답의 ID는 문자열이다. [신고 운영 API](docs/admin-reports.md)는 별도의 `ADMIN_TOKEN`을 사용한다.
 
 ## 실행
 

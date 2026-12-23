@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import type { SessionState, Track } from '../generated/prisma/client';
 
 const MINUTE = 60_000;
@@ -62,7 +62,19 @@ export function times(date: Date, range: string, track: Track) {
   const end = Number(match[3]) * 60 + Number(match[4]);
   const expiresAt = eventEnd(date, track);
   const dueAt = new Date(midnight + start * MINUTE + CHECK_IN_GRACE);
-  if (start >= end || dueAt >= expiresAt)
+  if (start >= end || end > END_HOUR[track] * 60 || dueAt >= expiresAt)
     throw new BadRequestException('약속 시각을 확인해 주세요');
   return { expiresAt, dueAt };
+}
+
+// Recheck after the transaction's last write, which can wait for a row lock.
+export function assertBeforeCheckInDeadline(dueAt: Date) {
+  if (Date.now() >= dueAt.getTime())
+    throw new ConflictException('체크인이 마감된 약속입니다');
+}
+
+export function matchSchedule(date: Date, range: string, track: Track) {
+  const schedule = times(date, range, track);
+  assertBeforeCheckInDeadline(schedule.dueAt);
+  return schedule;
 }

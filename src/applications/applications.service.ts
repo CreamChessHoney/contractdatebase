@@ -9,7 +9,12 @@ import type { AuthUser } from '../auth/jwt-auth.guard';
 import type { Application, Prisma, Track } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { SessionQueue } from '../session/session-queue';
-import { RETENTION, times } from '../session/time';
+import {
+  assertBeforeCheckInDeadline,
+  eventEnd,
+  matchSchedule,
+  RETENTION,
+} from '../session/time';
 import type { CreateApplicationDto } from './dto/create-application.dto';
 
 const options = { isolationLevel: 'ReadCommitted' } as const;
@@ -51,7 +56,12 @@ export class ApplicationsService {
     return this.db.$transaction(async (tx) => {
       const ticket = await tx.ticket.findUnique({
         where: { id: ticketId, track },
-        select: { hostId: true, preQuestions: true },
+        select: {
+          hostId: true,
+          preQuestions: true,
+          eventDate: true,
+          timeRange: true,
+        },
       });
       if (!ticket) throw new NotFoundException('티켓을 찾을 수 없습니다');
       if (ticket.hostId === guestId)
@@ -67,9 +77,20 @@ export class ApplicationsService {
       )
         throw new BadRequestException('사전 질문 수와 답변 수가 다릅니다');
       await lockOpen(tx, ticketId, track);
+      const { dueAt } = matchSchedule(
+        ticket.eventDate,
+        ticket.timeRange,
+        track,
+      );
+      const existing = await tx.application.findFirst({
+        where: { ticketId, guestId, status: { in: ['PENDING', 'CHATTING'] } },
+        select: { id: true },
+      });
+      if (existing) throw new ConflictException('이미 지원한 티켓입니다');
       const row = await tx.application.create({
         data: { ticketId, guestId, answers: dto.answers, message: dto.message },
       });
+      assertBeforeCheckInDeadline(dueAt);
       return serialize(row);
     }, options);
   }
@@ -105,7 +126,7 @@ export class ApplicationsService {
           ticketId: true,
           guestId: true,
           ticket: {
-            select: { hostId: true, eventDate: true, timeRange: true },
+            select: { hostId: true, eventDate: true },
           },
         },
       });
@@ -133,7 +154,7 @@ export class ApplicationsService {
         select: { id: true },
       });
       if (!room) throw new ConflictException('연결된 예비 대화방이 없습니다');
-      const { expiresAt } = times(ticket.eventDate, ticket.timeRange, track);
+      const expiresAt = eventEnd(ticket.eventDate, track);
       const closed = await tx.chatRoom.updateMany({
         where: { ...where, id: room.id },
         data: {

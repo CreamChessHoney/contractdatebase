@@ -126,6 +126,88 @@ mysql('지원서 제출 및 예비 대화 종료', () => {
     }
   });
 
+  function submitFirstGuest() {
+    return api()
+      .post(path())
+      .set('Authorization', token(fixture.guests[0].id))
+      .send({ answers: [], message: 'test' });
+  }
+
+  it('동시 지원과 대화 중 재지원을 막고 종료한 뒤에는 재지원을 허용한다', async () => {
+    const { ticket, guests } = fixture;
+    await db.application.delete({ where: { id: ticket.applications[0].id } });
+    const results = await Promise.all([submitFirstGuest(), submitFirstGuest()]);
+    expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+    const rows = await db.application.findMany({
+      where: { ticketId: ticket.id, guestId: guests[0].id },
+    });
+    expect(rows).toHaveLength(1);
+    await act(rows[0].id, 'accept-chat').expect(201);
+    await submitFirstGuest().expect(409);
+    await act(rows[0].id, 'close').expect(201);
+    await submitFirstGuest().expect(201);
+  });
+
+  it('기존 중복 지원서도 한 지원자가 예비 대화 슬롯을 두 개 차지할 수 없다', async () => {
+    const { ticket, guests } = fixture;
+    const duplicate = await db.application.create({
+      data: {
+        ticketId: ticket.id,
+        guestId: guests[0].id,
+        answers: [],
+        message: 'test',
+      },
+    });
+    const results = await Promise.all([
+      act(duplicate.id, 'accept-chat'),
+      act(ticket.applications[0].id, 'accept-chat'),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+    expect(await db.chatRoom.count({ where: { ticketId: ticket.id } })).toBe(1);
+  });
+
+  it('체크인이 마감된 OPEN 티켓에서는 지원·승인·확정을 거절하고 종료는 허용한다', async () => {
+    const { ticket } = fixture;
+    const room = await fixture.createRoom(2);
+    await db.application.delete({ where: { id: ticket.applications[0].id } });
+    await db.ticket.update({
+      where: { id: ticket.id },
+      data: { eventDate: new Date(Date.now() - 2 * 86400000) },
+    });
+    await submitFirstGuest().expect(409);
+    await act(ticket.applications[1].id, 'accept-chat').expect(409);
+    await act(room.applicationId, 'confirm').expect(409);
+    expect(await db.chatRoom.count({ where: { ticketId: ticket.id } })).toBe(1);
+    await act(room.applicationId, 'close').expect(201);
+  });
+
+  it.each(['host', 'guest'])(
+    '%s는 기존 티켓의 약속 시각이 잘못돼도 예비방을 종료할 수 있다',
+    async (role) => {
+      const { ticket, host, guests } = fixture;
+      const room = await fixture.createRoom();
+      await db.ticket.update({
+        where: { id: ticket.id },
+        data: { timeRange: 'legacy' },
+      });
+      await act(
+        room.applicationId,
+        'close',
+        role === 'host' ? host : guests[0],
+      ).expect(201);
+      const end = new Date(ticket.eventDate);
+      end.setUTCHours(13, 0, 0, 0);
+      expect(
+        await db.chatRoom.findUniqueOrThrow({ where: { id: room.id } }),
+      ).toMatchObject({
+        sessionState: 'CLOSED',
+        expiresAt: end,
+        dueAt: new Date(end.getTime() + 7 * 86400000),
+      });
+      expect(schedule).toHaveBeenCalledWith(room.id);
+    },
+  );
+
   it('인증·트랙·본인 티켓 및 모집 상태를 검사한다', async () => {
     const { ticket, host, guests } = fixture;
     const submit = (jwt: string) =>

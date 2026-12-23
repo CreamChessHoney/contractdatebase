@@ -11,7 +11,11 @@ import { MqttService } from '../mqtt/mqtt.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { SessionQueue } from '../session/session-queue';
 import { SessionStateService } from '../session/session-state.service';
-import { RETENTION } from '../session/time';
+import {
+  assertBeforeCheckInDeadline,
+  matchSchedule,
+  RETENTION,
+} from '../session/time';
 
 const CHAT_LIMIT = 3;
 const transactionOptions = { isolationLevel: 'ReadCommitted' } as const;
@@ -41,7 +45,7 @@ export class MatchingService {
       select: {
         ticketId: true,
         guestId: true,
-        ticket: { select: { hostId: true } },
+        ticket: { select: { hostId: true, eventDate: true, timeRange: true } },
       },
     });
     if (!row) throw new NotFoundException('지원서를 찾을 수 없습니다');
@@ -70,20 +74,39 @@ export class MatchingService {
     });
     if (!result.count)
       throw new ConflictException('이미 처리됐거나 잘못된 지원 상태입니다');
-    return { ticketId, guestId, hostId };
+    return { participants: { ticketId, guestId, hostId }, ticket: row.ticket };
   }
 
   accept(id: bigint, user: AuthUser) {
     return this.db.$transaction(async (tx) => {
-      const data = await this.claim(tx, id, user, 'CHATTING');
-      const count = await tx.application.count({
-        where: { ticketId: data.ticketId, status: 'CHATTING' },
+      const { participants, ticket } = await this.claim(
+        tx,
+        id,
+        user,
+        'CHATTING',
+      );
+      const { dueAt } = matchSchedule(
+        ticket.eventDate,
+        ticket.timeRange,
+        user.track,
+      );
+      const others = await tx.application.findMany({
+        where: {
+          ticketId: participants.ticketId,
+          status: 'CHATTING',
+          id: { not: id },
+        },
+        select: { guestId: true },
+        take: CHAT_LIMIT,
       });
-      if (count > CHAT_LIMIT)
+      if (others.length >= CHAT_LIMIT)
         throw new ConflictException('예비 대화는 티켓당 3개까지 가능합니다');
+      if (others.some((row) => row.guestId === participants.guestId))
+        throw new ConflictException('이미 대화 중인 지원자입니다');
       const room = await tx.chatRoom.create({
-        data: { ...data, applicationId: id },
+        data: { ...participants, applicationId: id },
       });
+      assertBeforeCheckInDeadline(dueAt);
       return { roomId: String(room.id), status: 'CHATTING' };
     }, transactionOptions);
   }
@@ -91,7 +114,7 @@ export class MatchingService {
   async confirm(id: bigint, user: AuthUser) {
     const { roomId, contractCode, expiresAt, message, others } =
       await this.db.$transaction(async (tx) => {
-        const participants = await this.claim(tx, id, user, 'CONFIRMED');
+        const { participants } = await this.claim(tx, id, user, 'CONFIRMED');
         const { ticketId } = participants;
         const where = { applicationId: id, ...participants };
         const room = await tx.chatRoom.findUnique({ where });
@@ -103,10 +126,9 @@ export class MatchingService {
           data: { status: 'CLOSED' },
         });
         await this.sessions.transition(room.id, 'CONFIRM', tx);
-        const { contractCode, expiresAt } = await tx.chatRoom.findUniqueOrThrow(
-          { where },
-        );
-        if (!contractCode || !expiresAt)
+        const { contractCode, expiresAt, dueAt } =
+          await tx.chatRoom.findUniqueOrThrow({ where });
+        if (!contractCode || !expiresAt || !dueAt)
           throw new ConflictException('계약 발급 실패');
 
         // Unselected chats are read-only and subject to retention, with no completion reward.
@@ -131,6 +153,7 @@ export class MatchingService {
             content: contractCode,
           },
         });
+        assertBeforeCheckInDeadline(dueAt);
         return { roomId: room.id, contractCode, expiresAt, message, others };
       }, transactionOptions);
 
