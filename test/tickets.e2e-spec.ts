@@ -50,6 +50,14 @@ mysql('티켓 발행과 취소', () => {
     await app.init();
     db = app.get(PrismaService);
   });
+  beforeEach(() => {
+    jest
+      .spyOn(Date, 'now')
+      .mockReturnValue(Date.parse('2026-12-23T12:00:00+09:00'));
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
   afterAll(async () => {
     if (previous === undefined) delete process.env.ENABLE_DEV_AUTH;
     else process.env.ENABLE_DEV_AUTH = previous;
@@ -162,6 +170,34 @@ mysql('티켓 발행과 취소', () => {
         .send({ ...input, ...invalid })
         .expect(400);
     expect(await count()).toBe(before);
+  });
+
+  it.each([
+    ['15~19', '20:00', '20:01'],
+    ['20~29', '22:00', '22:01'],
+  ])(
+    '%s 트랙의 종료 시각까지 허용하고 그 이후는 거절한다',
+    async (age, end, late) => {
+      const jwt = await login(age);
+      const post = (time: string) =>
+        api()
+          .post('/api/tickets')
+          .auth(jwt, { type: 'bearer' })
+          .send({ ...input, timeRange: '12:00~' + time });
+      await post(end).expect(201);
+      await post(late).expect(400);
+    },
+  );
+
+  it('체크인 마감 직전까지만 티켓을 발행한다', async () => {
+    const cutoff = Date.parse('2026-12-24T12:20:00+09:00');
+    jest.mocked(Date.now).mockReturnValue(cutoff - 1);
+    const jwt = await login('20~29');
+    const post = () =>
+      api().post('/api/tickets').auth(jwt, { type: 'bearer' }).send(input);
+    await post().expect(201);
+    jest.mocked(Date.now).mockReturnValue(cutoff);
+    await post().expect(409);
   });
 
   function token(id: bigint) {

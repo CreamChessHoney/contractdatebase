@@ -111,6 +111,20 @@ mysql('세션 체크인 및 비밀 투표', () => {
     expect(schedule).toHaveBeenCalledTimes(1);
   });
 
+  it('행사 종료 전에는 투표로 방을 닫을 수 없다', async () => {
+    await prepare('ENDING_PROMPT');
+    await db.chatRoom.update({
+      where: { id },
+      data: { expiresAt: new Date(Date.now() + 60000) },
+    });
+    await post(fixture.host.id, 'END').expect(409);
+    expect(await room()).toMatchObject({
+      sessionState: 'ENDING_PROMPT',
+      hostVote: 'NONE',
+    });
+    expect(schedule).not.toHaveBeenCalled();
+  });
+
   it('첫 연장 표는 마감 예약을 유지하고 중복 표를 거절한다', async () => {
     const { dueAt } = await prepare('ENDING_PROMPT');
     const { host, guests } = fixture;

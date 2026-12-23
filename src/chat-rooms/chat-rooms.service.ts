@@ -27,18 +27,19 @@ const select = {
   sessionState: true,
   contractCode: true,
   expiresAt: true,
+  dueAt: true,
   host: profile,
   guest: profile,
 } as const;
 type Room = Prisma.ChatRoomGetPayload<{ select: typeof select }>;
 
-function serializeRoom(
-  { host, guest, id, ticketId, applicationId, ...fields }: Room,
-  userId: bigint,
-) {
+function serializeRoom(room: Room, userId: bigint) {
+  const { host, guest, id, ticketId, applicationId } = room;
   const partner = host.id === userId ? guest : host;
   return {
-    ...fields,
+    sessionState: room.sessionState,
+    contractCode: room.contractCode,
+    expiresAt: room.expiresAt,
     id: String(id),
     ticketId: String(ticketId),
     applicationId: String(applicationId),
@@ -135,12 +136,23 @@ export class ChatRoomsService {
             hostId: room.host.id,
             guestId: room.guest.id,
             sessionState,
+            dueAt: room.dueAt,
+            expiresAt: room.expiresAt,
             ticket: { status: { not: 'CANCELED' } },
           },
           data: { sessionState },
         });
         if (!locked.count)
           throw new ConflictException('채팅방 상태가 변경되었습니다');
+        // The timer can be late, or the deadline can pass while waiting for the lock.
+        const now = Date.now();
+        if (
+          (sessionState === 'MATCHED' &&
+            (!room.dueAt || room.dueAt.getTime() <= now)) ||
+          ((sessionState === 'MATCHED' || sessionState === 'ACTIVE_DATE') &&
+            (!room.expiresAt || room.expiresAt.getTime() <= now))
+        )
+          throw new ConflictException('메시지 전송 시간이 지났습니다');
         return tx.chatMessage.create({
           data: { roomId, senderId: user.userId, content, msgType: 'TEXT' },
         });

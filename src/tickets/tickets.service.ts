@@ -8,7 +8,7 @@ import type { AuthUser } from '../auth/jwt-auth.guard';
 import type { Ticket } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { SessionQueue } from '../session/session-queue';
-import { eventEnd, RETENTION, times } from '../session/time';
+import { eventEnd, matchSchedule, RETENTION } from '../session/time';
 import type { CreateTicketDto, TicketQueryDto } from './dto/ticket.dto';
 
 function serialize(ticket: Ticket) {
@@ -34,7 +34,7 @@ export class TicketsService {
     });
     if (!host) throw new ForbiddenException('방장 정보를 확인해 주세요');
     const eventDate = new Date(dto.eventDate);
-    times(eventDate, dto.timeRange, host.track);
+    matchSchedule(eventDate, dto.timeRange, host.track);
     const ticket = await this.db.ticket.create({
       data: {
         hostId: host.id,

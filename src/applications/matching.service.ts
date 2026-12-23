@@ -11,7 +11,7 @@ import { MqttService } from '../mqtt/mqtt.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { SessionQueue } from '../session/session-queue';
 import { SessionStateService } from '../session/session-state.service';
-import { RETENTION } from '../session/time';
+import { matchSchedule, RETENTION } from '../session/time';
 
 const CHAT_LIMIT = 3;
 const transactionOptions = { isolationLevel: 'ReadCommitted' } as const;
@@ -41,7 +41,7 @@ export class MatchingService {
       select: {
         ticketId: true,
         guestId: true,
-        ticket: { select: { hostId: true } },
+        ticket: { select: { hostId: true, eventDate: true, timeRange: true } },
       },
     });
     if (!row) throw new NotFoundException('지원서를 찾을 수 없습니다');
@@ -59,6 +59,8 @@ export class MatchingService {
       data: { status: accepting ? 'OPEN' : 'MATCHED' },
     });
     if (!ticket.count) throw new ConflictException('모집이 종료된 티켓입니다');
+    if (accepting)
+      matchSchedule(row.ticket.eventDate, row.ticket.timeRange, track);
     const result = await tx.application.updateMany({
       where: {
         id,
@@ -76,11 +78,15 @@ export class MatchingService {
   accept(id: bigint, user: AuthUser) {
     return this.db.$transaction(async (tx) => {
       const data = await this.claim(tx, id, user, 'CHATTING');
-      const count = await tx.application.count({
-        where: { ticketId: data.ticketId, status: 'CHATTING' },
+      const others = await tx.application.findMany({
+        where: { ticketId: data.ticketId, status: 'CHATTING', id: { not: id } },
+        select: { guestId: true },
+        take: CHAT_LIMIT,
       });
-      if (count > CHAT_LIMIT)
+      if (others.length >= CHAT_LIMIT)
         throw new ConflictException('예비 대화는 티켓당 3개까지 가능합니다');
+      if (others.some((row) => row.guestId === data.guestId))
+        throw new ConflictException('이미 대화 중인 지원자입니다');
       const room = await tx.chatRoom.create({
         data: { ...data, applicationId: id },
       });

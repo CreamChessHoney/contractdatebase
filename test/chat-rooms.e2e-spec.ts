@@ -136,6 +136,51 @@ mysql('세션 조회와 메시지 전송', () => {
     });
   });
 
+  it.each(['MATCHED', 'ACTIVE_DATE'] as const)(
+    '%s 타이머가 늦어도 기한 이후에는 저장하거나 발행하지 않는다',
+    async (sessionState) => {
+      const past = new Date(Date.now() - 1000);
+      const future = new Date(Date.now() + 600000);
+      const where = { id: roomId };
+      await db.chatRoom.update({
+        where,
+        data: {
+          sessionState,
+          dueAt: past,
+          expiresAt: sessionState === 'MATCHED' ? future : past,
+        },
+      });
+      await send('late').expect(409);
+      expect(await db.chatMessage.count({ where: { roomId } })).toBe(0);
+      expect(publish).not.toHaveBeenCalled();
+      await db.chatRoom.update({
+        where,
+        data: {
+          dueAt: future,
+          expiresAt:
+            sessionState === 'MATCHED'
+              ? new Date(future.getTime() + 600000)
+              : future,
+        },
+      });
+      await send('on time').expect(201);
+      await db.chatRoom.update({
+        where,
+        data: { sessionState: 'EXTENDED', dueAt: null, expiresAt: past },
+      });
+      await send('extended').expect(201);
+    },
+  );
+
+  it('유효하지 않은 유니코드와 TEXT 크기 초과를 400으로 거절한다', async () => {
+    await send(String.fromCharCode(0xdfff)).expect(400);
+    const content = '가'.repeat(21843) + '𠮷ab';
+    expect(Buffer.byteLength(content)).toBe(65535);
+    await send(content + 'a').expect(400);
+    await send(content).expect(201);
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
   it('잘못된 입력과 취소·종료 후 전송을 차단하고 기존 기록은 보존한다', async () => {
     await send('  ').expect(400);
     for (const query of [

@@ -17,8 +17,8 @@ import {
   CHECK_IN_WINDOW,
   RETENTION,
   VOTE_WINDOW,
+  matchSchedule,
   runAt,
-  times,
 } from './time';
 
 export const CHAT_OPEN_STATES: readonly SessionState[] = [
@@ -146,6 +146,7 @@ export class SessionStateService {
     userId: bigint,
     vote: 'END' | 'EXTEND',
   ): Promise<SessionState> {
+    const receivedAt = Date.now();
     const state = await this.db.$transaction(
       async (tx) => {
         const room = await tx.chatRoom.findUnique({ where: { id } });
@@ -153,13 +154,14 @@ export class SessionStateService {
         if (userId !== room.hostId && userId !== room.guestId)
           throw new ForbiddenException();
         const field = userId === room.hostId ? 'hostVote' : 'guestVote';
-        const now = Date.now();
+        // A delayed worker opens voting at dueAt - VOTE_WINDOW, possibly after expiry.
         if (
           room.sessionState !== 'ENDING_PROMPT' ||
           !room.expiresAt ||
           !room.dueAt ||
-          room.dueAt.getTime() <= now ||
-          room.dueAt.getTime() > now + VOTE_WINDOW
+          receivedAt < room.expiresAt.getTime() ||
+          receivedAt < room.dueAt.getTime() - VOTE_WINDOW ||
+          receivedAt >= room.dueAt.getTime()
         )
           throw new ConflictException('투표 가능 시간이 아닙니다');
         const changed = await tx.chatRoom.updateMany({
@@ -167,6 +169,7 @@ export class SessionStateService {
             id,
             sessionState: 'ENDING_PROMPT',
             dueAt: room.dueAt,
+            expiresAt: room.expiresAt,
             [field]: 'NONE',
           },
           data: { [field]: vote },
@@ -220,8 +223,7 @@ export class SessionStateService {
     };
     if (trigger === 'CONFIRM') {
       const { eventDate, timeRange, track } = room.ticket;
-      const schedule = times(eventDate, timeRange, track);
-      if (schedule.dueAt <= now) throw new ConflictException('체크인 마감');
+      const schedule = matchSchedule(eventDate, timeRange, track);
       const day = eventDate.toISOString().slice(5, 10).replace('-', '');
       data.contractCode = `XMAS-${day}-${String(id).padStart(3, '0')}`;
       data.expiresAt = schedule.expiresAt;
