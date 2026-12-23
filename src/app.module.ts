@@ -6,6 +6,7 @@ import { HealthController } from './health.controller';
 import { AppService } from './app.service';
 import { MatchingModule } from './applications/matching.module';
 import { AuthModule } from './auth/auth.module';
+import { jwtSeconds } from './auth/jwt-duration';
 import { ChatRoomsModule } from './chat-rooms/chat-rooms.module';
 import { MqttModule } from './mqtt/mqtt.module';
 import { PrismaModule } from './prisma/prisma.module';
@@ -22,7 +23,9 @@ import { UsersModule } from './users/users.module';
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ({
         secret: config.getOrThrow('JWT_SECRET'),
-        signOptions: { expiresIn: config.get('JWT_EXPIRES_IN', '15m') },
+        signOptions: {
+          expiresIn: jwtSeconds(config.get<string>('JWT_EXPIRES_IN')),
+        },
       }),
     }),
     PrismaModule,

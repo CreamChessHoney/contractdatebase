@@ -17,7 +17,10 @@ mysql('예비 대화 승인과 최종 계약 (MySQL)', () => {
   beforeAll(async () => {
     const mod = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(MqttService)
-      .useValue({ publish })
+      .useValue({
+        publish,
+        publishSession: jest.fn().mockResolvedValue(undefined),
+      })
       .compile();
     app = mod.createNestApplication();
     app.setGlobalPrefix('api');

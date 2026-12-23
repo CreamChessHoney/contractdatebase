@@ -92,22 +92,42 @@ export class MqttService implements OnModuleDestroy {
     )
       return;
     // Never include an individual's vote, check-in, or profile.
-    return this.send('couple/' + id + '/session', {
-      type: 'SESSION_CHANGED',
-      roomId: String(id),
-      sessionState,
-      voteDeadline:
-        sessionState === 'ENDING_PROMPT' && dueAt ? dueAt.toISOString() : null,
-    });
+    return this.send(
+      'couple/' + id + '/session',
+      {
+        type: 'SESSION_CHANGED',
+        roomId: String(id),
+        sessionState,
+        voteDeadline:
+          sessionState === 'ENDING_PROMPT' && dueAt
+            ? dueAt.toISOString()
+            : null,
+      },
+      dueAt,
+    );
   }
 
   private async send(
     topic: string,
     payload: ChatMessagePayload | SessionEvent,
+    deadline?: Date | null,
   ) {
     const pending = this.connect();
     const client = await pending;
-    await this.access?.beforePublish(BigInt(payload.roomId));
+    if (process.env.MQTT_ADMIN_PASSWORD && !this.access)
+      throw new Error('Missing room access checks');
+    const id = BigInt(payload.roomId);
+    await this.access?.beforePublish(id);
+    // A slow authorization check can overlap a newer state transition.
+    if (
+      payload.type === 'SESSION_CHANGED' &&
+      !(await this.access?.currentState(
+        id,
+        payload.sessionState,
+        deadline ?? null,
+      ))
+    )
+      return;
     let timer: NodeJS.Timeout | undefined;
     try {
       await Promise.race([

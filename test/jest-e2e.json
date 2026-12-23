@@ -2,7 +2,7 @@
   "moduleFileExtensions": ["js", "json", "ts"],
   "rootDir": ".",
   "testEnvironment": "node",
-  "setupFiles": ["<rootDir>/support/isolate.ts"],
+  "setupFilesAfterEnv": ["<rootDir>/support/isolate.ts"],
   "testRegex": ".e2e-spec.ts$",
   "moduleNameMapper": { "^(\\.{1,2}/.*)\\.js$": "$1" },
   "transform": {

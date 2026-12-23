@@ -13,6 +13,7 @@ import { randomBytes } from 'node:crypto';
 import { AccessSessions } from '../auth/access-sessions';
 import type { AuthUser } from '../auth/jwt-auth.guard';
 import { PrismaService } from '../prisma/prisma.service';
+import type { SessionState } from '../generated/prisma/client';
 import { BrokerControl } from './broker-control';
 
 const lifetime = 10 * 60_000;
@@ -247,6 +248,18 @@ export class RoomAccess implements OnModuleInit, OnModuleDestroy {
   // before releasing a message, including logouts missed during an outage.
   async beforePublish(roomId: bigint) {
     if (this.control.enabled) await this.sweep(roomId);
+  }
+
+  async currentState(
+    id: bigint,
+    sessionState: SessionState,
+    dueAt: Date | null,
+  ) {
+    const current = await this.db.chatRoom.findUnique({
+      where: { id, sessionState, dueAt },
+      select: { id: true },
+    });
+    return !!current && (!dueAt || dueAt.getTime() > Date.now());
   }
 
   private async sweep(roomId?: bigint) {

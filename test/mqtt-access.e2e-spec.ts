@@ -9,6 +9,7 @@ import { RoomAccess } from '../src/mqtt/room-access';
 import { BrokerControl } from '../src/mqtt/broker-control';
 import { AccessSessions } from '../src/auth/access-sessions';
 import { SessionStateService } from '../src/session/session-state.service';
+import { SessionQueue } from '../src/session/session-queue';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { makeTicket, mysql } from './support/mysql';
 import { sessionsFor } from './support/sessions';
@@ -164,6 +165,59 @@ live('채팅방 구독권 발급·회수 (실제 Mosquitto)', () => {
       .auth(sessions.token(fixture.host.id), { type: 'bearer' })
       .expect(204);
     await expectRevoked(credentials);
+  });
+  it('구독 권한 확인이 밀려도 연장 확정 뒤 이전 투표 시작 알림을 보내지 않는다', async () => {
+    const { sessionTopic } = await grant();
+    const client = reader!;
+    await client.subscribeAsync(sessionTopic, { qos: 1 });
+    const states: string[] = [];
+    client.on('message', (_topic, payload) =>
+      states.push(
+        (JSON.parse(payload.toString()) as { sessionState: string })
+          .sessionState,
+      ),
+    );
+    const access = app.get(RoomAccess);
+    const queue = app.get(SessionQueue);
+    let resume!: () => void;
+    let notify!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      notify = resolve;
+    });
+    const waiting = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const check = access.beforePublish.bind(
+      access,
+    ) as RoomAccess['beforePublish'];
+    jest
+      .spyOn(access, 'beforePublish')
+      .mockImplementationOnce(async (roomId) => {
+        await check(roomId);
+        notify();
+        await waiting;
+      });
+    await db.chatRoom.update({
+      where: { id },
+      data: {
+        sessionState: 'ENDING_PROMPT',
+        dueAt: new Date(Date.now() + 60000),
+      },
+    });
+    const slow = queue.schedule(id);
+    await entered;
+    try {
+      await db.chatRoom.update({
+        where: { id },
+        data: { sessionState: 'EXTENDED', dueAt: null },
+      });
+      await queue.schedule(id);
+    } finally {
+      resume();
+      await slow;
+    }
+    await pause(120);
+    expect(states).toEqual(['EXTENDED']);
   });
   it('양측 체크인, 투표 시작과 연장 확정만 별도 토픽에 알리고 개인 투표는 공개하지 않는다', async () => {
     const { sessionTopic } = await grant();

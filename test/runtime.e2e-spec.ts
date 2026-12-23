@@ -24,7 +24,7 @@ mysql('운영 HTTP 설정과 상태 확인', () => {
       REDIS_NAMESPACE: randomUUID(),
       JWT_SECRET: randomUUID(),
       ADMIN_TOKEN: randomUUID(),
-      MQTT_PASSWORD: randomUUID(),
+      MQTT_PASSWORD: '',
       ENABLE_DEV_AUTH: 'false',
     };
     delete process.env.TRUST_PROXY_CIDR;
@@ -100,6 +100,13 @@ mysql('운영 HTTP 설정과 상태 확인', () => {
     process.env[key] = value;
     expect(() => configureHttp(app)).toThrow(key);
   });
+  it.each(['MQTT_PASSWORD', 'MQTT_ADMIN_PASSWORD'])(
+    '운영에서 %s만 설정하고 구동할 수 없다',
+    (key) => {
+      process.env[key] = randomUUID();
+      expect(() => configureHttp(app)).toThrow(/MQTT/);
+    },
+  );
   it('운영 키를 재사용할 수 없다', () => {
     process.env.ADMIN_TOKEN = process.env.JWT_SECRET;
     expect(() => configureHttp(app)).toThrow('ADMIN_TOKEN');

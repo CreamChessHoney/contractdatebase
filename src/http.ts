@@ -11,6 +11,14 @@ function list(name: string) {
 }
 
 function validateSecrets() {
+  if (
+    Boolean(process.env.MQTT_PASSWORD) !==
+    Boolean(process.env.MQTT_ADMIN_PASSWORD)
+  ) {
+    throw new Error(
+      'Set MQTT_PASSWORD and MQTT_ADMIN_PASSWORD together in production',
+    );
+  }
   const seen = new Set<string>();
   for (const name of [
     'JWT_SECRET',

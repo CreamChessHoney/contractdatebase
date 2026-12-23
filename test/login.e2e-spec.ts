@@ -49,7 +49,6 @@ mysql('로그인, 갱신, 로그아웃', () => {
     process.env.KAKAO_REST_API_KEY = 'rest-key-qa';
     process.env.KAKAO_CLIENT_SECRET = 'qa-secret';
     process.env.KAKAO_REDIRECT_URI = 'https://client.example.test/callback';
-    process.env.REDIS_NAMESPACE = 'login-' + uid;
     const mod = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(SessionQueue)
       .useValue({})
@@ -64,6 +63,16 @@ mysql('로그인, 갱신, 로그아웃', () => {
     await app.init();
     db = app.get(PrismaService);
   });
+  beforeEach(() => {
+    const namespace = randomUUID();
+    const redis = app.get(RuntimeRedis);
+    const key = redis.key.bind(redis) as RuntimeRedis['key'];
+    jest
+      .spyOn(redis, 'key')
+      .mockImplementation((k) =>
+        key(k.startsWith('rate:') ? namespace + ':' + k : k),
+      );
+  });
   afterEach(async () => {
     jest.restoreAllMocks();
     await db.user.deleteMany({ where: { kakaoId: String(uid) } });
@@ -76,9 +85,6 @@ mysql('로그인, 갱신, 로그아웃', () => {
     process.env = previous;
   });
   it('동시 로그인 제한은 요청 헤더로 IP를 바꿔도 적용된다', async () => {
-    jest
-      .spyOn(app.get(RuntimeRedis), 'key')
-      .mockImplementation((k) => 'test:' + uid + ':limit:' + k);
     process.env.LOGIN_RATE_LIMIT = '2';
     const call = kakao({ ...info, app_id: 999 });
     const attempts = await Promise.all(
