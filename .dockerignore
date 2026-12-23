@@ -1,0 +1,13 @@
+**
+!Dockerfile
+!package.json
+!package-lock.json
+!nest-cli.json
+!tsconfig*.json
+!prisma.config.ts
+!prisma/
+!prisma/**
+!src/
+!src/**
+src/generated/
+src/**/*.spec.ts
