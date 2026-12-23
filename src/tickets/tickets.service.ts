@@ -8,7 +8,12 @@ import type { AuthUser } from '../auth/jwt-auth.guard';
 import type { Ticket } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { SessionQueue } from '../session/session-queue';
-import { eventEnd, matchSchedule, RETENTION } from '../session/time';
+import {
+  assertBeforeCheckInDeadline,
+  eventEnd,
+  matchSchedule,
+  RETENTION,
+} from '../session/time';
 import type { CreateTicketDto, TicketQueryDto } from './dto/ticket.dto';
 
 function serialize(ticket: Ticket) {
@@ -34,24 +39,28 @@ export class TicketsService {
     });
     if (!host) throw new ForbiddenException('방장 정보를 확인해 주세요');
     const eventDate = new Date(dto.eventDate);
-    matchSchedule(eventDate, dto.timeRange, host.track);
-    const ticket = await this.db.ticket.create({
-      data: {
-        hostId: host.id,
-        track: host.track,
-        region: dto.region,
-        placeName: dto.placeName,
-        eventDate,
-        timeRange: dto.timeRange,
-        story: dto.story,
-        costLabel: dto.costLabel,
-        skinshipRule: host.track === 'HIGH_SCHOOL' ? 'NONE' : dto.skinshipRule,
-        callingRule: dto.callingRule,
-        isUrgent: dto.isUrgent,
-        preQuestions: dto.preQuestions,
-      },
+    const { dueAt } = matchSchedule(eventDate, dto.timeRange, host.track);
+    return this.db.$transaction(async (tx) => {
+      const ticket = await tx.ticket.create({
+        data: {
+          hostId: host.id,
+          track: host.track,
+          region: dto.region,
+          placeName: dto.placeName,
+          eventDate,
+          timeRange: dto.timeRange,
+          story: dto.story,
+          costLabel: dto.costLabel,
+          skinshipRule:
+            host.track === 'HIGH_SCHOOL' ? 'NONE' : dto.skinshipRule,
+          callingRule: dto.callingRule,
+          isUrgent: dto.isUrgent,
+          preQuestions: dto.preQuestions,
+        },
+      });
+      assertBeforeCheckInDeadline(dueAt);
+      return serialize(ticket);
     });
-    return serialize(ticket);
   }
 
   async list(

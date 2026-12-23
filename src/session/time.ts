@@ -67,10 +67,14 @@ export function times(date: Date, range: string, track: Track) {
   return { expiresAt, dueAt };
 }
 
-// Issuing, applying, accepting and confirming must all leave time to check in.
+// Recheck after the transaction's last write, which can wait for a row lock.
+export function assertBeforeCheckInDeadline(dueAt: Date) {
+  if (Date.now() >= dueAt.getTime())
+    throw new ConflictException('체크인이 마감된 약속입니다');
+}
+
 export function matchSchedule(date: Date, range: string, track: Track) {
   const schedule = times(date, range, track);
-  if (Date.now() >= schedule.dueAt.getTime())
-    throw new ConflictException('체크인이 마감된 약속입니다');
+  assertBeforeCheckInDeadline(schedule.dueAt);
   return schedule;
 }

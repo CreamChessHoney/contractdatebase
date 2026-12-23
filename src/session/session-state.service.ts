@@ -255,6 +255,11 @@ export class SessionStateService {
     if (!changed.count)
       throw new ConflictException('다른 요청이 먼저 처리됐습니다');
     await applyManner(tx, room, to);
+    if (
+      (trigger === 'EXTENSION_AGREED' || trigger === 'EXTENSION_DECLINED') &&
+      Date.now() >= room.dueAt!.getTime()
+    )
+      throw new ConflictException('투표가 마감되었습니다');
     return to;
   }
 }

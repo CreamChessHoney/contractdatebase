@@ -9,7 +9,12 @@ import type { AuthUser } from '../auth/jwt-auth.guard';
 import type { Application, Prisma, Track } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { SessionQueue } from '../session/session-queue';
-import { eventEnd, matchSchedule, RETENTION } from '../session/time';
+import {
+  assertBeforeCheckInDeadline,
+  eventEnd,
+  matchSchedule,
+  RETENTION,
+} from '../session/time';
 import type { CreateApplicationDto } from './dto/create-application.dto';
 
 const options = { isolationLevel: 'ReadCommitted' } as const;
@@ -72,7 +77,11 @@ export class ApplicationsService {
       )
         throw new BadRequestException('사전 질문 수와 답변 수가 다릅니다');
       await lockOpen(tx, ticketId, track);
-      matchSchedule(ticket.eventDate, ticket.timeRange, track);
+      const { dueAt } = matchSchedule(
+        ticket.eventDate,
+        ticket.timeRange,
+        track,
+      );
       const existing = await tx.application.findFirst({
         where: { ticketId, guestId, status: { in: ['PENDING', 'CHATTING'] } },
         select: { id: true },
@@ -81,6 +90,7 @@ export class ApplicationsService {
       const row = await tx.application.create({
         data: { ticketId, guestId, answers: dto.answers, message: dto.message },
       });
+      assertBeforeCheckInDeadline(dueAt);
       return serialize(row);
     }, options);
   }
