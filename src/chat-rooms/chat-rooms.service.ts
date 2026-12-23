@@ -28,6 +28,10 @@ const select = {
   contractCode: true,
   expiresAt: true,
   dueAt: true,
+  hostCheckedAt: true,
+  guestCheckedAt: true,
+  hostVote: true,
+  guestVote: true,
   host: profile,
   guest: profile,
 } as const;
@@ -48,6 +52,11 @@ function serializeRoom(room: Room, userId: bigint) {
   const partner = host.id === userId ? guest : host;
   return {
     sessionState: room.sessionState,
+    hasCheckedIn:
+      (userId === host.id ? room.hostCheckedAt : room.guestCheckedAt) !== null,
+    hasVoted: (userId === host.id ? room.hostVote : room.guestVote) !== 'NONE',
+    checkInDeadline: room.sessionState === 'MATCHED' ? room.dueAt : null,
+    voteDeadline: room.sessionState === 'ENDING_PROMPT' ? room.dueAt : null,
     contractCode: room.contractCode,
     expiresAt: room.expiresAt,
     id: String(id),

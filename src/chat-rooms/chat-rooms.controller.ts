@@ -10,6 +10,7 @@ import {
 import { CurrentUser } from '../auth/current-user.decorator';
 import { JwtAuthGuard, type AuthUser } from '../auth/jwt-auth.guard';
 import { PositiveIdPipe } from '../common/positive-id.pipe';
+import { RateLimit } from '../common/rate-limit';
 import { ChatRoomsService } from './chat-rooms.service';
 import { MessageQueryDto, SendMessageDto } from './dto/message.dto';
 
@@ -44,6 +45,7 @@ export class ChatRoomsController {
   }
 
   @Post(':id/messages')
+  @RateLimit('chat')
   send(
     @Param('id', PositiveIdPipe) id: bigint,
     @CurrentUser() user: AuthUser,

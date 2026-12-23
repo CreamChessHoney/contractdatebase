@@ -1,5 +1,5 @@
 import { type INestApplication, ValidationPipe } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
+import { sessionsFor } from './support/sessions';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import type { App } from 'supertest/types';
@@ -12,14 +12,13 @@ import { makeTicket, mysql } from './support/mysql';
 mysql('세션 체크인 및 비밀 투표', () => {
   let app: INestApplication<App>;
   let db: PrismaService;
+  let sessions: Awaited<ReturnType<typeof sessionsFor>>;
   let fixture: Awaited<ReturnType<typeof makeTicket>>;
   let id: bigint;
   const schedule = jest.fn();
   const room = () => db.chatRoom.findUniqueOrThrow({ where: { id } });
   const post = (userId: bigint, vote?: string) => {
-    const jwt = app
-      .get(JwtService)
-      .sign({ sub: String(userId), track: 'ADULT' });
+    const jwt = sessions.token(userId);
     return request(app.getHttpServer())
       .post(`/api/chat-rooms/${id}/${vote ? 'vote' : 'check-in'}`)
       .auth(jwt, { type: 'bearer' })
@@ -56,10 +55,12 @@ mysql('세션 체크인 및 비밀 투표', () => {
   });
   beforeEach(async () => {
     fixture = await makeTicket(db, 2);
+    sessions = await sessionsFor(app, [fixture.host, ...fixture.guests]);
     id = (await fixture.createRoom()).id;
     schedule.mockClear();
   });
   afterEach(async () => {
+    await sessions?.close();
     await fixture.cleanup();
   });
   afterAll(async () => {

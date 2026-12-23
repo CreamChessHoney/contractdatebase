@@ -1,5 +1,5 @@
 import { type INestApplication, ValidationPipe } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
+import { sessionsFor } from './support/sessions';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import type { App } from 'supertest/types';
@@ -13,15 +13,14 @@ import { makeTicket, mysql } from './support/mysql';
 mysql('세션 조회와 메시지 전송', () => {
   let app: INestApplication<App>;
   let db: PrismaService;
+  let sessions: Awaited<ReturnType<typeof sessionsFor>>;
   let fixture: Awaited<ReturnType<typeof makeTicket>>;
   let roomId: bigint;
   const publish = jest.fn();
   const api = () => request(app.getHttpServer());
   const path = () => `/api/chat-rooms/${roomId}`;
   function auth(id = fixture.host.id) {
-    return (
-      'Bearer ' + app.get(JwtService).sign({ sub: String(id), track: 'ADULT' })
-    );
+    return 'Bearer ' + sessions.token(id);
   }
   function send(content: string, id = fixture.host.id) {
     return api()
@@ -50,9 +49,11 @@ mysql('세션 조회와 메시지 전송', () => {
   beforeEach(async () => {
     publish.mockReset().mockResolvedValue(undefined);
     fixture = await makeTicket(db, 2);
+    sessions = await sessionsFor(app, [fixture.host, ...fixture.guests]);
     roomId = (await fixture.createRoom()).id;
   });
   afterEach(async () => {
+    await sessions?.close();
     await fixture.cleanup();
   });
   afterAll(async () => {
@@ -96,6 +97,89 @@ mysql('세션 조회와 메시지 전송', () => {
       await api().get(url).set('Authorization', auth(guests[1].id)).expect(403);
     await send('test', guests[1].id).expect(403);
     expect(publish).not.toHaveBeenCalled();
+  });
+
+  it('목록과 상세는 내 도착·투표 여부와 현재 단계의 기한만 제공한다', async () => {
+    const { host, guests } = fixture;
+    const deadline = new Date(Date.now() + 60000);
+    const get = async (id: bigint, list: boolean) => {
+      const r = await api()
+        .get(list ? '/api/chat-rooms' : path())
+        .set('Authorization', auth(id))
+        .expect(200);
+      return list ? (r.body as object[])[0] : (r.body as object);
+    };
+    await db.chatRoom.update({
+      where: { id: roomId },
+      data: {
+        sessionState: 'MATCHED',
+        hostCheckedAt: new Date(),
+        dueAt: deadline,
+      },
+    });
+    expect(await get(host.id, false)).toMatchObject({
+      hasCheckedIn: true,
+      hasVoted: false,
+      checkInDeadline: deadline.toISOString(),
+      voteDeadline: null,
+    });
+    expect(await get(guests[0].id, true)).toMatchObject({
+      hasCheckedIn: false,
+      hasVoted: false,
+    });
+    await db.chatRoom.update({
+      where: { id: roomId },
+      data: {
+        sessionState: 'ENDING_PROMPT',
+        guestCheckedAt: new Date(),
+        guestVote: 'EXTEND',
+      },
+    });
+    for (const [id, voted] of [
+      [host.id, false],
+      [guests[0].id, true],
+    ] as const) {
+      for (const list of [true, false]) {
+        const item = await get(id, list);
+        expect(item).toMatchObject({
+          hasCheckedIn: true,
+          hasVoted: voted,
+          checkInDeadline: null,
+          voteDeadline: deadline.toISOString(),
+        });
+        for (const field of [
+          'hostVote',
+          'guestVote',
+          'hostCheckedAt',
+          'guestCheckedAt',
+          'dueAt',
+        ])
+          expect(item).not.toHaveProperty(field);
+      }
+    }
+    await db.chatRoom.update({
+      where: { id: roomId },
+      data: { sessionState: 'CLOSED' },
+    });
+    expect(await get(host.id, false)).toMatchObject({
+      checkInDeadline: null,
+      voteDeadline: null,
+    });
+  });
+
+  it('채팅 빈도 제한은 사용자별로 집계하고 초과 메시지는 저장하거나 발행하지 않는다', async () => {
+    const old = process.env.CHAT_RATE_LIMIT;
+    process.env.CHAT_RATE_LIMIT = '2';
+    try {
+      const results = await Promise.all([send('a'), send('b'), send('c')]);
+      expect(results.map((r) => r.status).sort()).toEqual([201, 201, 429]);
+      await send('guest', fixture.guests[0].id).expect(201);
+      expect(await db.chatMessage.count({ where: { roomId } })).toBe(3);
+      expect(publish).toHaveBeenCalledTimes(3);
+    } finally {
+      if (old === undefined) delete process.env.CHAT_RATE_LIMIT;
+      else process.env.CHAT_RATE_LIMIT = old;
+    }
   });
 
   it('커밋 후에만 발행하며 브로커 장애가 나도 다음 페이지에서 복구할 수 있다', async () => {

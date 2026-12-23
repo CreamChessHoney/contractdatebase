@@ -8,43 +8,44 @@ export interface AgeInfo {
 
 const ADULT_MIN_AGE = 19;
 
-/**
- * 카카오 동의 항목으로 트랙을 결정한다.
- * 1) birthyear(YYYY) 있으면 만 나이 계산 (birthday MMDD가 있으면 생일 경과 반영)
- * 2) 없으면 age_range("20~29") 폴백 — 하한이 20 이상이면 ADULT,
- *    "15~19"처럼 애매한 구간은 보수적으로 HIGH_SCHOOL
- * 3) 둘 다 없으면 HIGH_SCHOOL (미성년 취급이 안전한 기본값)
- */
-export function resolveTrack(info: AgeInfo, now = new Date()): Track {
-  const age = koreanAge(info.birthyear, info.birthday, now);
-  if (age !== null) {
-    return age >= ADULT_MIN_AGE ? 'ADULT' : 'HIGH_SCHOOL';
+// The 15~19 range straddles the boundary. Unknown age cannot establish either track.
+export function resolveTrack(
+  info: AgeInfo,
+  now = new Date(Date.now()),
+): Track | null {
+  const { birthyear, birthday, ageRange } = info;
+  if (!birthyear) {
+    const range = /^(\d{2})~(\d{2})?$/.exec(ageRange ?? '');
+    if (
+      !range ||
+      Number(range[1]) < 20 ||
+      (range[2] && Number(range[2]) < Number(range[1]))
+    )
+      return null;
+    return 'ADULT';
   }
-  const lower = parseInt(info.ageRange?.split('~')[0] ?? '', 10);
-  if (!Number.isNaN(lower)) {
-    return lower >= 20 ? 'ADULT' : 'HIGH_SCHOOL';
-  }
-  return 'HIGH_SCHOOL';
-}
-
-function koreanAge(
-  birthyear: string | null | undefined,
-  birthday: string | null | undefined,
-  now: Date,
-): number | null {
-  const year = parseInt(birthyear ?? '', 10);
-  if (Number.isNaN(year) || year < 1900 || year > now.getFullYear()) {
+  const today = new Date(now.getTime() + 9 * 3600000);
+  const year = Number(birthyear);
+  if (
+    !/^\d{4}$/.test(birthyear) ||
+    year < 1900 ||
+    year > today.getUTCFullYear()
+  )
     return null;
-  }
-  let age = now.getFullYear() - year;
-  const mmdd = birthday ?? '';
-  if (/^\d{4}$/.test(mmdd)) {
-    const month = parseInt(mmdd.slice(0, 2), 10);
-    const day = parseInt(mmdd.slice(2), 10);
-    const birthdayPassed =
-      now.getMonth() + 1 > month ||
-      (now.getMonth() + 1 === month && now.getDate() >= day);
-    if (!birthdayPassed) age -= 1;
-  }
-  return age;
+  let age = today.getUTCFullYear() - year;
+  if (birthday) {
+    if (!/^\d{4}$/.test(birthday)) return null;
+    const month = Number(birthday.slice(0, 2));
+    const day = Number(birthday.slice(2));
+    const dob = new Date(Date.UTC(year, month - 1, day));
+    if (
+      dob.getUTCMonth() !== month - 1 ||
+      dob.getUTCDate() !== day ||
+      dob > today
+    )
+      return null;
+    if ((today.getUTCMonth() + 1) * 100 + today.getUTCDate() < Number(birthday))
+      age--;
+  } else if (age === ADULT_MIN_AGE) return null;
+  return age >= ADULT_MIN_AGE ? 'ADULT' : 'HIGH_SCHOOL';
 }

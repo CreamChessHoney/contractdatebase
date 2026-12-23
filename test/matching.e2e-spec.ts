@@ -1,6 +1,6 @@
 import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
+import { sessionsFor } from './support/sessions';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
@@ -11,6 +11,7 @@ import { makeTicket, mysql } from './support/mysql';
 mysql('예비 대화 승인과 최종 계약 (MySQL)', () => {
   let app: INestApplication<App>;
   let db: PrismaService;
+  let sessions: Awaited<ReturnType<typeof sessionsFor>>;
   let fixture: Awaited<ReturnType<typeof makeTicket>>;
   const publish = jest.fn();
   beforeAll(async () => {
@@ -25,9 +26,15 @@ mysql('예비 대화 승인과 최종 계약 (MySQL)', () => {
   });
   beforeEach(async () => {
     fixture = await makeTicket(db, 5);
+    sessions = await sessionsFor(app, [
+      fixture.host,
+      ...fixture.guests,
+      { id: fixture.host.id, track: 'HIGH_SCHOOL' },
+    ]);
     publish.mockReset().mockResolvedValue(undefined);
   });
   afterEach(async () => {
+    await sessions?.close();
     await fixture?.cleanup();
   });
   afterAll(async () => {
@@ -38,9 +45,7 @@ mysql('예비 대화 승인과 최종 계약 (MySQL)', () => {
     action: 'accept-chat' | 'confirm',
     user = fixture.host,
   ) {
-    const jwt = app
-      .get(JwtService)
-      .sign({ sub: String(user.id), track: user.track });
+    const jwt = sessions.token(user.id, user.track);
     return request(app.getHttpServer())
       .post('/api/applications/' + String(id) + '/' + action)
       .auth(jwt, { type: 'bearer' });

@@ -1,3 +1,4 @@
+import { sessionsFor } from './support/sessions';
 import { randomUUID } from 'node:crypto';
 import { ForbiddenException, type INestApplication } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
@@ -17,6 +18,7 @@ const integration =
 integration('트랙 격리 (MySQL)', () => {
   let app: INestApplication<App>;
   let db: PrismaService;
+  let sessions: Awaited<ReturnType<typeof sessionsFor>>;
   let adult: bigint, student: bigint, ticketId: bigint;
   const key = randomUUID();
 
@@ -37,6 +39,10 @@ integration('트랙 격리 (MySQL)', () => {
         },
       })
     ).id;
+    sessions = await sessionsFor(app, [
+      { id: adult, track: 'ADULT' },
+      { id: adult, track: 'HIGH_SCHOOL' },
+    ]);
     student = (
       await db.user.create({
         data: {
@@ -74,6 +80,7 @@ integration('트랙 격리 (MySQL)', () => {
   });
 
   afterAll(async () => {
+    await sessions?.close();
     if (ticketId) {
       await db.application.deleteMany({ where: { ticketId } });
       await db.ticket.delete({ where: { id: ticketId } });
@@ -97,8 +104,8 @@ integration('트랙 격리 (MySQL)', () => {
 
   it('두 요청의 동일한 ID는 해당 트랙에서만 보인다', async () => {
     await Promise.all(
-      ['ADULT', 'HIGH_SCHOOL'].map(async (track) => {
-        const token = app.get(JwtService).sign({ sub: String(adult), track });
+      (['ADULT', 'HIGH_SCHOOL'] as const).map(async (track) => {
+        const token = sessions.token(adult, track);
         await request(app.getHttpServer())
           .get('/users/me')
           .auth(token, { type: 'bearer' })
