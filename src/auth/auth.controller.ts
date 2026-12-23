@@ -1,4 +1,5 @@
 import { AccessSessions } from './access-sessions';
+import { RoomAccess } from '../mqtt/room-access';
 import type { Response } from 'express';
 import { KakaoOAuth } from './kakao-oauth';
 import { KakaoCodeDto } from './dto/kakao-code.dto';
@@ -26,6 +27,7 @@ export class AuthController {
     private readonly auth: AuthService,
     private readonly sessions: AccessSessions,
     private readonly oauth: KakaoOAuth,
+    private readonly subscriptions: RoomAccess,
   ) {}
 
   @Post('kakao/start')
@@ -80,7 +82,8 @@ export class AuthController {
   @Post('logout')
   @UseGuards(JwtAuthGuard)
   @HttpCode(204)
-  logout(@CurrentUser() user: AuthUser) {
-    return this.sessions.close(user.sessionId!);
+  async logout(@CurrentUser() user: AuthUser) {
+    await this.sessions.close(user.sessionId!);
+    await this.subscriptions.revoke({ sessionId: user.sessionId });
   }
 }

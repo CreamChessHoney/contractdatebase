@@ -2,6 +2,7 @@ import { BeforeApplicationShutdown, Injectable, Logger } from '@nestjs/common';
 import { Queue } from 'bullmq';
 import type { ChatRoom, SessionState } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { RoomAccess } from '../mqtt/room-access';
 import { PURGE_LEAD, runAt } from './time';
 
 export type TimerData = { id: string; state: SessionState; deadline: number };
@@ -29,7 +30,10 @@ export class SessionQueue implements BeforeApplicationShutdown {
     return this.ready && !this.stopping;
   }
 
-  constructor(private readonly db: PrismaService) {
+  constructor(
+    private readonly db: PrismaService,
+    private readonly access?: RoomAccess,
+  ) {
     this.queue = this.connect();
   }
 
@@ -115,9 +119,10 @@ export class SessionQueue implements BeforeApplicationShutdown {
 
   /** Call only after commit. A Redis outage must not change the API result. */
   async schedule(id: bigint) {
-    if (!this.connected) return;
     try {
       const room = await this.db.chatRoom.findUnique({ where: { id }, select });
+      if (room?.sessionState === 'CLOSED' || room?.sessionState === 'NO_SHOW')
+        await this.access?.revoke({ roomId: id });
       if (room) await this.enqueue(room);
     } catch {
       this.logger.warn(`세션 ${id} 예약 실패. DB 기한으로 복구합니다`);

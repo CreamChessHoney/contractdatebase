@@ -22,8 +22,9 @@ function unauthorized() {
 }
 
 // A session cannot cross a student's 19th birthday (KST).
-function sessionDuration(user: Identity) {
-  if (user.track !== 'HIGH_SCHOOL' || !user.birthyear) return lifetime;
+function sessionExpiry(user: Identity) {
+  const limit = new Date().getTime() + lifetime;
+  if (user.track !== 'HIGH_SCHOOL' || !user.birthyear) return limit;
   const mmdd = user.birthday || '0101';
   const end = Date.UTC(
     Number(user.birthyear) + 19,
@@ -31,7 +32,7 @@ function sessionDuration(user: Identity) {
     Number(mmdd.slice(2)),
     -9,
   );
-  return Math.min(lifetime, end - Date.now());
+  return Math.min(limit, end);
 }
 
 @Injectable()
@@ -42,7 +43,23 @@ export class AccessSessions {
   ) {}
 
   private key(sid: string) {
-    return this.redis.key('session:' + sid);
+    return this.redis.key('session:' + digest(sid));
+  }
+
+  tag(sid: string) {
+    return digest(sid);
+  }
+
+  async deadline(sid: string) {
+    return this.redis.run((c) => c.pexpiretime(this.key(sid)));
+  }
+
+  async activeTags(tags: string[]) {
+    if (!tags.length) return new Set<string>();
+    const values = await this.redis.run((c) =>
+      c.mget(tags.map((tag) => this.redis.key('session:' + tag))),
+    );
+    return new Set(tags.filter((_, i) => values[i] !== null));
   }
 
   private async pair(sid: string, user: Identity) {
@@ -60,9 +77,11 @@ export class AccessSessions {
   async open(user: Identity) {
     const sid = randomUUID();
     const { value, tokens } = await this.pair(sid, user);
-    const ttl = sessionDuration(user);
-    if (!Number.isSafeInteger(ttl) || ttl <= 0) throw unauthorized();
-    await this.redis.run((c) => c.set(this.key(sid), value, 'PX', ttl));
+    const end = sessionExpiry(user);
+    if (!Number.isSafeInteger(end) || end <= new Date().getTime())
+      throw unauthorized();
+    await this.redis.run((c) => c.set(this.key(sid), value, 'PXAT', end));
+    if (new Date().getTime() >= end) throw unauthorized();
     return tokens;
   }
 

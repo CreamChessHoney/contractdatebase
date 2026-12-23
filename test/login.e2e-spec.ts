@@ -4,6 +4,7 @@ import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
+import { RuntimeRedis } from '../src/common/runtime-redis';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { SessionQueue } from '../src/session/session-queue';
 import { Timers } from '../src/session/timers';
@@ -74,6 +75,9 @@ mysql('로그인, 갱신, 로그아웃', () => {
     process.env = previous;
   });
   it('동시 로그인 제한은 요청 헤더로 IP를 바꿔도 적용된다', async () => {
+    jest
+      .spyOn(app.get(RuntimeRedis), 'key')
+      .mockImplementation((k) => 'test:' + uid + ':limit:' + k);
     process.env.LOGIN_RATE_LIMIT = '2';
     const call = kakao({ ...info, app_id: 999 });
     const attempts = await Promise.all(
