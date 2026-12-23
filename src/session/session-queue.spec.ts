@@ -7,6 +7,8 @@ import { SessionQueue } from './session-queue';
 import { Timers } from './timers';
 
 jest.mock('../prisma/prisma.service', () => ({ PrismaService: class {} }));
+jest.mock('../mqtt/room-access', () => ({ RoomAccess: class {} }));
+jest.mock('../mqtt/mqtt.service', () => ({ MqttService: class {} }));
 jest.mock('bullmq', () => ({ Queue: jest.fn(), Worker: jest.fn() }));
 
 describe('Redis 연결 전 장애 복구', () => {

@@ -4,7 +4,9 @@
 
 `users → tickets → applications → chat_rooms`를 축으로, 2단계 매칭(예비 대화 → 최종 계약)과
 세션 상태 머신(`PRE_CHAT → ... → CLOSED`)을 단일 MySQL 데이터베이스로 표현한다.
-스키마 원문: `final.md §7 RDB 테이블 명세` / ERD 원페이지(IBM Carbon).
+스키마는 `final.md §7 RDB 테이블 명세`와 ERD를 기준으로 한다.
+
+**[운영 준비와 담당자 체크리스트](docs/launch.md)** · [실시간 구독](docs/mqtt.md) · [매칭과 만료](docs/matching.md) · [신고 운영](docs/admin-reports.md)
 
 ## 기술 스택
 
@@ -14,13 +16,16 @@
 | ORM | Prisma 7 | `prisma.config.ts` + driver adapter(`@prisma/adapter-mariadb`) 방식. schema의 `url` 필드 미사용 |
 | DB | MySQL 8.4 | ENUM/JSON/AUTO_INCREMENT 그대로 사용 |
 | Cache/Queue | Redis 7 | BullMQ 세션 상태 타이머와 재시작 복구 |
-| Auth | 카카오 OAuth + JWT | 서버는 access token 검증만 수행 (API 키 불필요) |
+| Auth | 카카오 OAuth + JWT | 인가 코드 교환, 앱·회원번호 검증, Redis 세션 갱신과 로그아웃 |
+| 실시간 전송 | Mosquitto MQTT 5 | 방별 읽기 권한, 채팅과 세션 알림, WSS |
 
 ## 디렉토리 구조
 
 ```
 oneul/
-├── docker-compose.yml        # MySQL 8.4 + Redis 7
+├── docker-compose.yml        # MySQL 8.4 + Redis 7 + 선택형 MQTT
+├── compose.production.yml    # API, DB, Redis, MQTT, 마이그레이션, HTTPS/WSS
+├── ops/                      # 환경 파일 생성, 백업 및 복원 검증
 ├── prisma.config.ts          # Prisma CLI 설정 (datasource url, migrations path)
 ├── prisma/
 │   ├── schema.prisma         # ERD 7테이블 + 12개 ENUM
@@ -33,9 +38,9 @@ oneul/
 │   │   ├── prisma.module.ts  # @Global
 │   │   └── prisma.service.ts # DATABASE_URL 파싱 → PrismaMariaDb adapter
 │   ├── auth/
-│   │   ├── auth.controller.ts    # POST /auth/kakao, POST /auth/dev
+│   │   ├── auth.controller.ts    # 카카오 로그인, 개발 로그인, 갱신, 로그아웃
 │   │   ├── auth.service.ts       # upsert + JWT 발급 + serializeUser(BigInt→string)
-│   │   ├── kakao.service.ts      # GET /v2/user/me 검증
+│   │   ├── kakao.service.ts      # 토큰 정보와 카카오 회원 일치 검증
 │   │   ├── track.util.ts         # 만 나이/연령대 → HIGH_SCHOOL|ADULT
 │   │   ├── jwt-auth.guard.ts     # Bearer 검증 → req.user { userId, track }
 │   │   ├── current-user.decorator.ts
@@ -47,29 +52,13 @@ oneul/
 └── .env                      # DATABASE_URL, JWT_SECRET, ENABLE_DEV_AUTH
 ```
 
-## 인증 & 트랙 설계
+## 인증과 트랙
 
-```
-클라이언트 ── access token ──> POST /api/auth/kakao
-                                   │  GET https://kapi.kakao.com/v2/user/me
-                                   ▼
-                          users upsert (kakao_id UQ)
-                          track = resolveTrack()   ← 가입 시 1회 확정, 이후 수정 불가
-                                   │
-                                   ▼
-                          JWT { sub: userId, track }
-                                   │
-                                   ▼
-              모든 인증 API에서 JwtAuthGuard → req.user.track
-              → TrackInterceptor → Prisma WHERE에 요청별 track 조건 추가
-```
-
-- `resolveTrack`: birthyear(YYYY)+birthday(MMDD) → 만 나이 ≥ 19이면 `ADULT`.
-  birthyear 미동의 시 `age_range` 하한 ≥ 20이면 `ADULT`. "15~19" 같은 애매한 구간과
-  정보 전무 케이스는 보수적으로 `HIGH_SCHOOL`.
-- 카카오 성별 미동의 시 400 — 클라이언트가 `gender`를 함께 보내도록 DTO에 열어둠.
-- `POST /api/auth/dev`: `ENABLE_DEV_AUTH=true`일 때만 노출되는 로컬 테스트용 로그인
-  (카카오 키 없이 동일 upsert+JWT 경로 통과). 운영 배포 전 반드시 false.
+1. `POST /api/auth/kakao/start`에서 받은 URL로 이동한다. 등록한 리다이렉트 주소에서 같은 브라우저로 `code`와 `state`를 `POST /api/auth/kakao/code`로 전송한다. 두 요청 모두 쿠키를 포함한다.
+2. 서버는 카카오 액세스 토큰의 앱 ID·회원번호·만료를 확인하고 회원을 조회하거나 생성한다. 토큰을 이미 받은 경우 `POST /api/auth/kakao`도 지원한다.
+3. 한국 시간으로 만 19세부터 `ADULT`다. 생년 정보 없이 성인이 확실한 연령대만 확인되는 경우에도 `ADULT`를 부여한다. `15~19`만 제공되거나 연령을 판단할 수 없으면 403을 반환한다. 기존 트랙과 다른 경우 운영 확인이 필요하다.
+4. 첫 가입에 성별 정보가 없으면 `gender`를 함께 보낸다. 선택 배지는 `verifyEmail`로 신청하며 카카오가 인증한 허용 도메인만 인정한다.
+5. 기본 15분짜리 JWT와 1회용 갱신 토큰을 발급한다. 세션은 최대 7일이다. 모든 사용자 요청은 Redis 세션과 트랙을 검증한다. 배포 전 발급된 구형 JWT는 다시 로그인해야 한다.
 
 ### 트랙별 조회
 
@@ -78,7 +67,6 @@ oneul/
 - 인증 요청의 페이지 조회는 `where: { id: { lt: lastId } }, orderBy: { id: 'desc' }, take: limit + 1`처럼 ID 범위를 사용한다. Prisma의 `cursor` 기준 행과 관계의 `_count` 정렬에는 트랙 조건을 붙일 수 없어 중첩 목록에서도 거절한다. 일반 정렬과 트랙으로 제한한 `groupBy` 집계는 사용할 수 있다.
 - 사용자 JWT 문맥에서는 raw SQL과 생성·upsert에 딸린 관계 조회를 거절한다. 생성할 때는 외래 키의 소유권과 트랙을 서비스에서 먼저 확인하고 관련 데이터는 별도로 읽는다. 모델이나 관계를 추가할 때 `src/prisma/track.ts`의 관계 목록과 검사 조건도 갱신한다.
 - 로그인, 별도 운영자 인증, 백그라운드 작업에는 사용자 JWT가 없다. 사용자 API에는 반드시 `JwtAuthGuard`를 적용한다.
-- 테스트는 Node 26 환경에서 확인했다. 비어 있는 `oneul_test_` 접두사의 MySQL DB로 `DATABASE_URL`을 지정하고 `JWT_SECRET` 설정 후 `npx prisma generate`, `npx prisma migrate deploy`, `npm run test:e2e -- --runInBand` 순으로 실행한다.
 
 ## DB 스키마 (7 테이블)
 
@@ -100,7 +88,12 @@ oneul/
 
 | Method | Path | Auth | 설명 |
 |---|---|---|---|
-| POST | `/api/auth/kakao` | - | `{ accessToken, nickname?, gender? }` → `{ accessToken, user }` |
+| GET | `/api/health/live`, `/api/health/ready`, `/api/health/mqtt` | - | 프로세스, DB·Redis, MQTT를 개별 점검 |
+| POST | `/api/auth/kakao/start` | - | 인가 URL과 브라우저 확인용 HttpOnly 쿠키 |
+| POST | `/api/auth/kakao/code` | 쿠키 | `{ code, state, nickname?, gender?, verifyEmail? }` → `{ accessToken, refreshToken, user }` |
+| POST | `/api/auth/kakao` | - | `{ accessToken, nickname?, gender?, verifyEmail? }` → 같은 로그인 응답 |
+| POST | `/api/auth/refresh` | - | `{ refreshToken }` → 새 토큰 한 쌍 |
+| POST | `/api/auth/logout` | JWT | 현재 세션과 구독권 폐기, 204 |
 | POST | `/api/auth/dev` | - | 개발용 로그인 (`ENABLE_DEV_AUTH=true` 필요) |
 | GET | `/api/users/me` | JWT | 내 프로필 |
 | PATCH | `/api/users/me` | JWT | `nickname`, `adultRole`(ADULT만) 수정 |
@@ -115,7 +108,9 @@ oneul/
 | POST | `/api/applications/:id/close` | 참여자 JWT | 지원서와 연결된 예비 대화 종료 |
 | POST | `/api/applications/:id/confirm` | 방장 JWT | 계약 확정 및 나머지 지원 마감 |
 | GET | `/api/chat-rooms` | JWT | 내가 참여한 방 목록 |
-| GET | `/api/chat-rooms/:id` | 참여자 JWT | 세션 상태, 계약 번호, 종료 시각, 상대 프로필 |
+| GET | `/api/chat-rooms/:id` | 참여자 JWT | 세션 상태, 본인 체크인·투표 여부, 기한, 패스, 상대 프로필 |
+| POST | `/api/chat-rooms/:id/subscription` | 참여자 JWT | 방 전용 MQTT 읽기 자격 발급 |
+| DELETE | `/api/chat-rooms/:id/subscription` | 참여자 JWT | 이 로그인에서 발급한 해당 방의 구독권 전체 회수 |
 | GET | `/api/chat-rooms/:id/messages` | 참여자 JWT | 최신순 메시지. 다음 페이지의 `cursor`에 `nextCursor` 사용. `limit`은 1~100, 기본 30 |
 | POST | `/api/chat-rooms/:id/messages` | 참여자 JWT | `{ content }` 저장 후 MQTT 발행 |
 | POST | `/api/chat-rooms/:id/check-in` | 참여자 JWT | 본인 도착 기록. 양쪽 모두 도착하면 세션 활성화 |
@@ -128,34 +123,29 @@ oneul/
 
 ## 실행
 
-```bash
-docker compose up -d        # MySQL :3306, Redis :6379
-npm ci
-npx prisma generate
-npx prisma migrate deploy   # 저장소에 포함된 마이그레이션 적용
-npm run start:dev           # :3000
-```
+Node 24 이상과 Docker Compose를 사용한다. 처음 실행할 때 `.env.example`을 `.env`로 복사하고 `JWT_SECRET`을 채운다. 로컬 개발 로그인이 필요하면 `ENABLE_DEV_AUTH=true`로 지정한다. [실시간 구독](docs/mqtt.md)을 사용하려면 MQTT 비밀번호 두 개도 설정한다.
 
-로컬 테스트:
+```bash
+npm ci
+docker compose up -d mysql redis
+npx prisma generate
+npx prisma migrate deploy
+npm run start:dev
+```
 
 ```bash
 curl -X POST localhost:3000/api/auth/dev -H 'Content-Type: application/json' \
   -d '{"kakaoId":"test-1","nickname":"테스터","gender":"M","birthyear":"1995","birthday":"0101"}'
 ```
 
-## 환경변수
+## 테스트
 
-| 키 | 설명 |
-|---|---|
-| `DATABASE_URL` | `mysql://oneul:oneul@localhost:3306/oneul` |
-| `JWT_SECRET` | JWT 서명 키 |
-| `JWT_EXPIRES_IN` | 기본 `7d` |
-| `ENABLE_DEV_AUTH` | `true` 시 `/api/auth/dev` 노출 |
-| `PORT` | 기본 3000 |
+```bash
+npm ci
+npm run test:qa
+sh test/mqtt-restart.sh
+```
 
-## 관련 개발 항목
+`test:qa`는 임시 MySQL·Redis와 고정 ACL 및 동적 권한용 Mosquitto 두 개를 임의의 루프백 포트에 실행한다. 마이그레이션과 타입 검사, ESLint, 빌드, 단위·E2E 테스트 후 해당 컨테이너만 정리한다. 카카오 응답은 테스트에서 모의 처리한다.
 
-1. Applications 모듈 — 지원서 제출, 조회 및 종료
-2. 확정 트랜잭션 — CONFIRMED 전환 + 나머지 일괄 CLOSED + 계약서 발급
-3. 채팅 — REST 저장 → MQTT `couple/{roomId}/chat` QoS 1 발행
-4. 상태 머신 — BullMQ 지연 큐로 체크인/종료/투표 타임아웃 전이
+수동으로 `npm run test:e2e -- --runInBand`를 실행한다면 `oneul_test_`로 시작하는 전용 MySQL DB와 Redis 7, `JWT_SECRET`이 필요하다. 전용 브로커 변수가 없으면 MQTT 테스트는 건너뛴다. 운영 DB, 운영 브로커, 개발자용 구독자 파일을 테스트에 사용하지 않는다.

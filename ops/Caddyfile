@@ -1,0 +1,11 @@
+{$API_HOST} {
+    handle /api/* {
+        reverse_proxy api:3000
+    }
+
+    handle /mqtt {
+        reverse_proxy mqtt:9001
+    }
+
+    respond 404
+}

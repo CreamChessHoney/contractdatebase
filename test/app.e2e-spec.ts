@@ -27,6 +27,12 @@ describe('AppController (e2e)', () => {
       .expect('Hello World!');
   });
 
+  it('일반 E2E는 개발자 브로커의 관리 및 발행 자격을 상속하지 않는다', () => {
+    expect(
+      Boolean(process.env.MQTT_ADMIN_PASSWORD || process.env.MQTT_PASSWORD),
+    ).toBe(false);
+  });
+
   afterEach(async () => {
     await app.close();
   });

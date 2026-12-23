@@ -1,0 +1,134 @@
+name: oneul-production
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    # Standalone mode. Avoid retaining deleted chats in long-lived binary logs.
+    command: ["--skip-log-bin"]
+    environment:
+      MYSQL_DATABASE: oneul
+      MYSQL_USER: oneul
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD}
+    volumes:
+      - mysql-data:/var/lib/mysql
+    networks: [storage]
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysql -h 127.0.0.1 -u$$MYSQL_USER $$MYSQL_DATABASE -e 'SELECT 1' >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+
+  redis:
+    image: redis:7
+    restart: unless-stopped
+    # Sessions are ephemeral. On restart, reconstruct the queue using MySQL.
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory-policy", "noeviction"]
+    networks: [storage]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  mqtt:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    entrypoint: ["sh", "/mosquitto/config/start.sh"]
+    environment:
+      MQTT_PASSWORD: ${MQTT_PASSWORD:?set MQTT_PASSWORD}
+      MQTT_ADMIN_PASSWORD: ${MQTT_ADMIN_PASSWORD:?set MQTT_ADMIN_PASSWORD}
+    tmpfs: [/tmp]
+    volumes:
+      - ./mosquitto/start.sh:/mosquitto/config/start.sh:ro
+      - ./mosquitto/dynamic.conf:/mosquitto/config/dynamic.conf:ro
+      - ./mosquitto/security.json:/mosquitto/config/security.json:ro
+    networks: [edge]
+
+  migrate:
+    build:
+      context: .
+      target: migrate
+    environment:
+      DATABASE_URL: &database mysql://oneul:${MYSQL_PASSWORD:?set MYSQL_PASSWORD}@mysql:3306/oneul
+    networks: [storage]
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  api:
+    build:
+      context: .
+      target: api
+    restart: unless-stopped
+    init: true
+    environment:
+      NODE_ENV: production
+      ENABLE_DEV_AUTH: "false"
+      PORT: 3000
+      DATABASE_URL: *database
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      MQTT_URL: mqtt://mqtt:1883
+      MQTT_PASSWORD: ${MQTT_PASSWORD:?set MQTT_PASSWORD}
+      MQTT_ADMIN_PASSWORD: ${MQTT_ADMIN_PASSWORD:?set MQTT_ADMIN_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-15m}
+      KAKAO_APP_ID: ${KAKAO_APP_ID:?set KAKAO_APP_ID}
+      KAKAO_REST_API_KEY: ${KAKAO_REST_API_KEY:?set KAKAO_REST_API_KEY}
+      KAKAO_CLIENT_SECRET: ${KAKAO_CLIENT_SECRET:?set KAKAO_CLIENT_SECRET}
+      KAKAO_REDIRECT_URI: ${KAKAO_REDIRECT_URI:?set KAKAO_REDIRECT_URI}
+      KAKAO_BADGE_DOMAINS: ${KAKAO_BADGE_DOMAINS:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:?set CORS_ORIGINS}
+      TRUST_PROXY_CIDR: ${EDGE_PROXY_IP:-172.30.90.14}
+      LOGIN_RATE_LIMIT: ${LOGIN_RATE_LIMIT:-30}
+      REFRESH_RATE_LIMIT: ${REFRESH_RATE_LIMIT:-60}
+      CHAT_RATE_LIMIT: ${CHAT_RATE_LIMIT:-60}
+      MQTT_RATE_LIMIT: ${MQTT_RATE_LIMIT:-12}
+    networks: [edge, storage]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      mqtt:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health/ready',{signal:AbortSignal.timeout(4000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+  gateway:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "${BIND_IP:-0.0.0.0}:${HTTP_PORT:-80}:80"
+      - "${BIND_IP:-0.0.0.0}:${HTTPS_PORT:-443}:443"
+    environment:
+      API_HOST: ${API_HOST:?set API_HOST}
+    volumes:
+      - ./ops/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      edge:
+        ipv4_address: ${EDGE_PROXY_IP:-172.30.90.14}
+    depends_on:
+      api:
+        condition: service_healthy
+
+networks:
+  edge:
+    ipam:
+      config:
+        - subnet: ${EDGE_SUBNET:-172.30.90.0/28}
+          ip_range: ${EDGE_POOL:-172.30.90.0/29}
+  storage:
+    internal: true
+volumes:
+  mysql-data:
+  caddy-data:
+  caddy-config:

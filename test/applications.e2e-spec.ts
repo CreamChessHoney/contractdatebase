@@ -1,5 +1,5 @@
 import { type INestApplication, ValidationPipe } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
+import { sessionsFor } from './support/sessions';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import type { App } from 'supertest/types';
@@ -14,12 +14,13 @@ import { makeTicket, mysql } from './support/mysql';
 mysql('지원서 제출 및 예비 대화 종료', () => {
   let app: INestApplication<App>;
   let db: PrismaService;
+  let sessions: Awaited<ReturnType<typeof sessionsFor>>;
   let fixture: Awaited<ReturnType<typeof makeTicket>>;
   const schedule = jest.fn();
   const api = () => request(app.getHttpServer());
   const path = () => `/api/tickets/${fixture.ticket.id}/applications`;
-  function token(id: bigint, track = 'ADULT') {
-    return 'Bearer ' + app.get(JwtService).sign({ sub: String(id), track });
+  function token(id: bigint, track: 'ADULT' | 'HIGH_SCHOOL' = 'ADULT') {
+    return 'Bearer ' + sessions.token(id, track);
   }
   function act(
     id: bigint,
@@ -50,8 +51,14 @@ mysql('지원서 제출 및 예비 대화 종료', () => {
   beforeEach(async () => {
     schedule.mockClear();
     fixture = await makeTicket(db, 4);
+    sessions = await sessionsFor(app, [
+      fixture.host,
+      ...fixture.guests,
+      { id: fixture.guests[0].id, track: 'HIGH_SCHOOL' },
+    ]);
   });
   afterEach(async () => {
+    await sessions?.close();
     await fixture.cleanup();
   });
   afterAll(async () => {

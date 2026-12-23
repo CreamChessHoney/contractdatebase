@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { type INestApplication, ValidationPipe } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
+import { sessionsFor } from './support/sessions';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import type { App } from 'supertest/types';
@@ -28,6 +28,7 @@ const input = {
 mysql('티켓 발행과 취소', () => {
   let app: INestApplication<App>;
   let db: PrismaService;
+  let sessions: Awaited<ReturnType<typeof sessionsFor>>;
   const schedule = jest.fn();
   const previous = process.env.ENABLE_DEV_AUTH;
   const prefix = randomUUID();
@@ -72,6 +73,9 @@ mysql('티켓 발행과 취소', () => {
       .post('/api/auth/dev')
       .send({
         kakaoId: prefix + ageRange,
+        ...(ageRange === '15~19'
+          ? { birthyear: '2010', birthday: '0101' }
+          : {}),
         gender: 'M',
         nickname: 'test',
         ageRange,
@@ -201,7 +205,7 @@ mysql('티켓 발행과 취소', () => {
   });
 
   function token(id: bigint) {
-    return app.get(JwtService).sign({ sub: String(id), track: 'ADULT' });
+    return sessions.token(id);
   }
   it('방장 취소 시 지원과 예비방을 닫고 점수 변경 없이 파기만 예약한다', async () => {
     const { host, guests, ticket, createRoom, cleanup } = await makeTicket(
@@ -209,6 +213,7 @@ mysql('티켓 발행과 취소', () => {
       2,
     );
     try {
+      sessions = await sessionsFor(app, [host, ...guests]);
       const room = await createRoom();
       const path = `/api/tickets/${ticket.id}`;
       const auth = { type: 'bearer' } as const;
@@ -256,13 +261,15 @@ mysql('티켓 발행과 취소', () => {
         .auth(jwt, auth)
         .expect(409);
     } finally {
+      await sessions?.close();
       await cleanup();
     }
   });
 
   it('동시 확정과 취소는 한쪽만 성공한다', async () => {
-    const { host, ticket, createRoom, cleanup } = await makeTicket(db);
+    const { host, guests, ticket, createRoom, cleanup } = await makeTicket(db);
     try {
+      sessions = await sessionsFor(app, [host, ...guests]);
       const room = await createRoom();
       const jwt = token(host.id);
       const [confirm, cancel] = await Promise.all([
@@ -282,6 +289,7 @@ mysql('티켓 발행과 취소', () => {
       });
       expect(saved.status).toBe(cancel.status === 200 ? 'CANCELED' : 'MATCHED');
     } finally {
+      await sessions?.close();
       await cleanup();
     }
   });

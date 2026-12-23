@@ -1,5 +1,7 @@
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { connectAsync, ErrorWithReasonCode, type MqttClient } from 'mqtt';
+import { RoomAccess } from './room-access';
+import type { ChatRoom } from '../generated/prisma/client';
 
 export type ChatMessagePayload = {
   type: 'CHAT_MESSAGE';
@@ -12,11 +14,23 @@ export type ChatMessagePayload = {
   | { msgType: 'SYSTEM' | 'CONTRACT'; senderId: null }
 );
 
+type SessionEvent = {
+  type: 'SESSION_CHANGED';
+  roomId: string;
+  sessionState: 'ACTIVE_DATE' | 'ENDING_PROMPT' | 'EXTENDED';
+  voteDeadline: string | null;
+};
 const TIMEOUT_MS = 3000;
 
 @Injectable()
 export class MqttService implements OnModuleDestroy {
   private connection?: Promise<MqttClient>;
+
+  constructor(private readonly access?: RoomAccess) {}
+
+  async checkConnection() {
+    if (!(await this.connect()).connected) throw new Error('MQTT offline');
+  }
 
   topicFor(roomId: string | bigint) {
     if (!/^[1-9]\d*$/.test(String(roomId))) throw new Error('Invalid room ID');
@@ -62,9 +76,58 @@ export class MqttService implements OnModuleDestroy {
     ) {
       throw new Error('Room mismatch');
     }
-    const topic = this.topicFor(payload.roomId);
+    return this.send(this.topicFor(payload.roomId), payload);
+  }
+
+  async publishSession({
+    id,
+    sessionState,
+    dueAt,
+  }: Pick<ChatRoom, 'id' | 'sessionState' | 'dueAt'>) {
+    if (
+      !process.env.MQTT_ADMIN_PASSWORD ||
+      (sessionState !== 'ACTIVE_DATE' &&
+        sessionState !== 'ENDING_PROMPT' &&
+        sessionState !== 'EXTENDED')
+    )
+      return;
+    // Never include an individual's vote, check-in, or profile.
+    return this.send(
+      'couple/' + id + '/session',
+      {
+        type: 'SESSION_CHANGED',
+        roomId: String(id),
+        sessionState,
+        voteDeadline:
+          sessionState === 'ENDING_PROMPT' && dueAt
+            ? dueAt.toISOString()
+            : null,
+      },
+      dueAt,
+    );
+  }
+
+  private async send(
+    topic: string,
+    payload: ChatMessagePayload | SessionEvent,
+    deadline?: Date | null,
+  ) {
     const pending = this.connect();
     const client = await pending;
+    if (process.env.MQTT_ADMIN_PASSWORD && !this.access)
+      throw new Error('Missing room access checks');
+    const id = BigInt(payload.roomId);
+    await this.access?.beforePublish(id);
+    // A slow authorization check can overlap a newer state transition.
+    if (
+      payload.type === 'SESSION_CHANGED' &&
+      !(await this.access?.currentState(
+        id,
+        payload.sessionState,
+        deadline ?? null,
+      ))
+    )
+      return;
     let timer: NodeJS.Timeout | undefined;
     try {
       await Promise.race([
