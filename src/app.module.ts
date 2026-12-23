@@ -5,6 +5,7 @@ import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { MatchingModule } from './applications/matching.module';
 import { AuthModule } from './auth/auth.module';
+import { ChatRoomsModule } from './chat-rooms/chat-rooms.module';
 import { MqttModule } from './mqtt/mqtt.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { SessionModule } from './session/session.module';
@@ -27,6 +28,7 @@ import { UsersModule } from './users/users.module';
     MqttModule,
     SessionModule,
     MatchingModule,
+    ChatRoomsModule,
     AuthModule,
     UsersModule,
     ReportsModule,

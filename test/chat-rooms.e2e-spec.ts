@@ -1,0 +1,177 @@
+import { type INestApplication, ValidationPipe } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import type { App } from 'supertest/types';
+import { AppModule } from '../src/app.module';
+import { MqttService, type ChatMessagePayload } from '../src/mqtt/mqtt.service';
+import { PrismaService } from '../src/prisma/prisma.service';
+import { SessionQueue } from '../src/session/session-queue';
+import { Timers } from '../src/session/timers';
+import { makeTicket, mysql } from './support/mysql';
+
+mysql('세션 조회와 메시지 전송', () => {
+  let app: INestApplication<App>;
+  let db: PrismaService;
+  let fixture: Awaited<ReturnType<typeof makeTicket>>;
+  let roomId: bigint;
+  const publish = jest.fn();
+  const api = () => request(app.getHttpServer());
+  const path = () => `/api/chat-rooms/${roomId}`;
+  function auth(id = fixture.host.id) {
+    return (
+      'Bearer ' + app.get(JwtService).sign({ sub: String(id), track: 'ADULT' })
+    );
+  }
+  function send(content: string, id = fixture.host.id) {
+    return api()
+      .post(path() + '/messages')
+      .set('Authorization', auth(id))
+      .send({ content, senderId: '999', msgType: 'SYSTEM' });
+  }
+
+  beforeAll(async () => {
+    const mod = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(MqttService)
+      .useValue({ publish })
+      .overrideProvider(SessionQueue)
+      .useValue({})
+      .overrideProvider(Timers)
+      .useValue({})
+      .compile();
+    app = mod.createNestApplication();
+    app.setGlobalPrefix('api');
+    app.useGlobalPipes(
+      new ValidationPipe({ whitelist: true, transform: true }),
+    );
+    await app.init();
+    db = app.get(PrismaService);
+  });
+  beforeEach(async () => {
+    publish.mockReset().mockResolvedValue(undefined);
+    fixture = await makeTicket(db, 2);
+    roomId = (await fixture.createRoom()).id;
+  });
+  afterEach(async () => {
+    await fixture.cleanup();
+  });
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('본인 방과 상대 프로필만 노출하고 투표와 비참여자 접근을 차단한다', async () => {
+    const { host, guests, createRoom } = fixture;
+    await createRoom(1);
+    await db.chatRoom.update({
+      where: { id: roomId },
+      data: { guestVote: 'END', hostVote: 'EXTEND' },
+    });
+    await api().get(path()).expect(401);
+    const list = await api()
+      .get('/api/chat-rooms')
+      .set('Authorization', auth(guests[0].id))
+      .expect(200);
+    expect(list.body).toHaveLength(1);
+    const [room] = list.body as object[];
+    expect(room).toMatchObject({
+      id: String(roomId),
+      partner: { id: String(host.id) },
+    });
+    const detail = await api()
+      .get(path())
+      .set('Authorization', auth())
+      .expect(200);
+    expect(detail.body).toMatchObject({
+      partner: { id: String(guests[0].id) },
+      sessionState: 'PRE_CHAT',
+      contractCode: null,
+      expiresAt: null,
+    });
+    for (const result of [room, detail.body as object]) {
+      expect(result).not.toHaveProperty('guestVote');
+      expect(result).not.toHaveProperty('hostVote');
+      expect(result).not.toHaveProperty('partner.kakaoId');
+    }
+    for (const url of [path(), path() + '/messages'])
+      await api().get(url).set('Authorization', auth(guests[1].id)).expect(403);
+    await send('test', guests[1].id).expect(403);
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it('커밋 후에만 발행하며 브로커 장애가 나도 다음 페이지에서 복구할 수 있다', async () => {
+    let visible = false;
+    publish.mockImplementationOnce(
+      async (_id: bigint, payload: ChatMessagePayload) => {
+        visible = !!(await db.chatMessage.findUnique({
+          where: { id: BigInt(payload.messageId), roomId },
+        }));
+        throw new Error('offline');
+      },
+    );
+    const guest = fixture.guests[0].id;
+    const first = await send('first', guest).expect(201);
+    expect(visible).toBe(true);
+    expect(publish).toHaveBeenCalledWith(
+      roomId,
+      expect.objectContaining({
+        type: 'CHAT_MESSAGE',
+        senderId: String(guest),
+        msgType: 'TEXT',
+        messageId: (first.body as { id: string }).id,
+      }),
+    );
+    const second = await send('second').expect(201);
+    const get = (query: string) =>
+      api()
+        .get(path() + '/messages?limit=1&cursor=' + query)
+        .set('Authorization', auth())
+        .expect(200);
+    const page = await get('');
+    const cursor = (second.body as { id: string }).id;
+    expect(page.body).toEqual({ items: [second.body], nextCursor: cursor });
+    await send('third').expect(201);
+    expect((await get(cursor)).body).toEqual({
+      items: [first.body],
+      nextCursor: null,
+    });
+  });
+
+  it('잘못된 입력과 취소·종료 후 전송을 차단하고 기존 기록은 보존한다', async () => {
+    await send('  ').expect(400);
+    for (const query of [
+      'cursor=-1',
+      'cursor=9223372036854775808',
+      'limit=0',
+      'limit=101',
+    ]) {
+      await api()
+        .get(path() + '/messages?' + query)
+        .set('Authorization', auth())
+        .expect(400);
+    }
+    await send('before').expect(201);
+    await db.chatRoom.update({
+      where: { id: roomId },
+      data: { sessionState: 'CLOSED' },
+    });
+    await send('closed').expect(409);
+    await db.chatRoom.update({
+      where: { id: roomId },
+      data: { sessionState: 'PRE_CHAT' },
+    });
+    await db.ticket.update({
+      where: { id: fixture.ticket.id },
+      data: { status: 'CANCELED' },
+    });
+    await send('canceled').expect(409);
+    const history = await api()
+      .get(path() + '/messages')
+      .set('Authorization', auth())
+      .expect(200);
+    expect(history.body).toMatchObject({
+      items: [{ content: 'before' }],
+      nextCursor: null,
+    });
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+});
