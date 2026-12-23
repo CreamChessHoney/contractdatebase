@@ -69,6 +69,9 @@ live('채팅방 구독권 발급·회수 (실제 Mosquitto)', () => {
     await expect(open(credentials)).rejects.toThrow(/not authorized/i);
   }
   beforeAll(async () => {
+    if (!process.env.MQTT_TEST_PUBLISH_PASSWORD)
+      throw new Error('MQTT_TEST_PUBLISH_PASSWORD is required');
+    process.env.MQTT_PASSWORD = process.env.MQTT_TEST_PUBLISH_PASSWORD;
     process.env.MQTT_ADMIN_PASSWORD = process.env.MQTT_TEST_ADMIN_PASSWORD!;
     process.env.MQTT_URL = process.env.MQTT_TEST_DYNAMIC_URL!;
     const mod = await Test.createTestingModule({
@@ -159,6 +162,35 @@ live('채팅방 구독권 발급·회수 (실제 Mosquitto)', () => {
       .auth(sessions.token(fixture.host.id), { type: 'bearer' })
       .expect(204);
     await expectRevoked(credentials);
+  });
+  it('관리 연결 장애로 회수에 실패해도 로그아웃한 사람이 새 메시지를 받지 않는다', async () => {
+    const credentials = await grant();
+    const messages: unknown[] = [];
+    reader!.on('message', (_topic, payload) => messages.push(payload));
+    const unavailable = jest
+      .spyOn(app.get(BrokerControl), 'request')
+      .mockRejectedValue(new Error('offline'));
+    await api()
+      .post('/api/auth/logout')
+      .auth(sessions.token(fixture.host.id), { type: 'bearer' })
+      .expect(204);
+    const guest = () =>
+      api()
+        .post(room() + '/messages')
+        .auth(sessions.token(fixture.guests[0].id), { type: 'bearer' })
+        .send({ content: '관리 연결 장애 중에도 보존' });
+    const stored = await guest().expect(201);
+    await pause(100);
+    expect(messages).toHaveLength(0);
+    expect(
+      await db.chatMessage.count({
+        where: { roomId: id, id: BigInt((stored.body as { id: string }).id) },
+      }),
+    ).toBe(1);
+    unavailable.mockRestore();
+    await guest().expect(201);
+    await expectRevoked(credentials);
+    expect(messages).toHaveLength(0);
   });
   it('만료된 권한은 주기 점검에서 회수하며 갱신한 권한으로 재접속할 수 있다', async () => {
     const credentials = await grant();

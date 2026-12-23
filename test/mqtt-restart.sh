@@ -1,6 +1,7 @@
 #!/bin/sh
 # Exercise the documented room provisioning flow without using developer credentials.
 set -eu
+unset MQTT_ADMIN_PASSWORD
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 mkdir "$tmp/mosquitto"

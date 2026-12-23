@@ -6,6 +6,6 @@ import { RoomAccess } from './room-access';
 @Global()
 @Module({
   providers: [MqttService, BrokerControl, RoomAccess],
-  exports: [MqttService, RoomAccess],
+  exports: [MqttService, RoomAccess, BrokerControl],
 })
 export class MqttModule {}

@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
 import { AppController } from './app.controller';
+import { HealthController } from './health.controller';
 import { AppService } from './app.service';
 import { MatchingModule } from './applications/matching.module';
 import { AuthModule } from './auth/auth.module';
@@ -34,7 +35,7 @@ import { UsersModule } from './users/users.module';
     ReportsModule,
     TicketsModule,
   ],
-  controllers: [AppController],
+  controllers: [AppController, HealthController],
   providers: [AppService],
 })
 export class AppModule {}

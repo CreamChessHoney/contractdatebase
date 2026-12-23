@@ -241,8 +241,16 @@ export class RoomAccess implements OnModuleInit, OnModuleDestroy {
     return this.running;
   }
 
-  private async sweep() {
-    const grants = await this.list();
+  // The manager can fail independently of the publisher. Verify access again
+  // before releasing a message, including logouts missed during an outage.
+  async beforePublish(roomId: bigint) {
+    if (this.control.enabled) await this.sweep(roomId);
+  }
+
+  private async sweep(roomId?: bigint) {
+    const grants = (await this.list()).filter(
+      (g) => roomId === undefined || g.roomId === roomId,
+    );
     const now = Date.now();
     await this.remove(
       grants.filter((g) => g.deadline <= now).map((g) => g.name),
@@ -265,7 +273,12 @@ export class RoomAccess implements OnModuleInit, OnModuleDestroy {
       const ids = new Set(rooms.map((r) => r.id));
       await this.remove(
         page
-          .filter((g) => !sessions.has(g.tag) || !ids.has(g.roomId))
+          .filter(
+            (g) =>
+              g.deadline <= Date.now() ||
+              !sessions.has(g.tag) ||
+              !ids.has(g.roomId),
+          )
           .map((g) => g.name),
       );
     }

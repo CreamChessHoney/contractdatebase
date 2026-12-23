@@ -1,5 +1,6 @@
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { connectAsync, ErrorWithReasonCode, type MqttClient } from 'mqtt';
+import { RoomAccess } from './room-access';
 
 export type ChatMessagePayload = {
   type: 'CHAT_MESSAGE';
@@ -17,6 +18,12 @@ const TIMEOUT_MS = 3000;
 @Injectable()
 export class MqttService implements OnModuleDestroy {
   private connection?: Promise<MqttClient>;
+
+  constructor(private readonly access?: RoomAccess) {}
+
+  async checkConnection() {
+    if (!(await this.connect()).connected) throw new Error('MQTT offline');
+  }
 
   topicFor(roomId: string | bigint) {
     if (!/^[1-9]\d*$/.test(String(roomId))) throw new Error('Invalid room ID');
@@ -65,6 +72,7 @@ export class MqttService implements OnModuleDestroy {
     const topic = this.topicFor(payload.roomId);
     const pending = this.connect();
     const client = await pending;
+    await this.access?.beforePublish(BigInt(payload.roomId));
     let timer: NodeJS.Timeout | undefined;
     try {
       await Promise.race([

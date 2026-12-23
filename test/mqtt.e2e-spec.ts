@@ -14,6 +14,9 @@ broker('Mosquitto ACL (MQTT 5)', () => {
   const publisher = new MqttService();
   let reader: MqttClient;
   beforeAll(async () => {
+    if (!process.env.MQTT_TEST_PUBLISH_PASSWORD)
+      throw new Error('MQTT_TEST_PUBLISH_PASSWORD is required');
+    process.env.MQTT_PASSWORD = process.env.MQTT_TEST_PUBLISH_PASSWORD;
     reader = await connectAsync(
       readerUrl,
       {
