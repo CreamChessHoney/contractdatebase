@@ -25,6 +25,11 @@
           "acltype": "publishClientSend",
           "topic": "couple/+/chat",
           "allow": true
+        },
+        {
+          "acltype": "publishClientSend",
+          "topic": "couple/+/session",
+          "allow": true
         }
       ]
     },

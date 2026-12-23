@@ -114,6 +114,7 @@ export class RoomAccess implements OnModuleInit, OnModuleDestroy {
       randomBytes(12).toString('hex'),
     ].join('-');
     const topic = 'couple/' + roomId + '/chat';
+    const sessionTopic = 'couple/' + roomId + '/session';
     const password = randomBytes(32).toString('base64url');
     // Bind a unique client ID and a literal read ACL. Never expose the publisher key.
     try {
@@ -121,10 +122,10 @@ export class RoomAccess implements OnModuleInit, OnModuleDestroy {
         {
           command: 'createRole',
           rolename: name,
-          acls: [
+          acls: [topic, sessionTopic].flatMap((topic) => [
             { acltype: 'subscribeLiteral', topic, allow: true },
             { acltype: 'publishClientReceive', topic, allow: true },
-          ],
+          ]),
         },
         {
           command: 'createClient',
@@ -158,6 +159,7 @@ export class RoomAccess implements OnModuleInit, OnModuleDestroy {
       username: name,
       password,
       topic,
+      sessionTopic,
       qos: 1,
       expiresAt: new Date(deadline),
     };

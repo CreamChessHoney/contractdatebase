@@ -8,6 +8,7 @@ import { AppModule } from '../src/app.module';
 import { RoomAccess } from '../src/mqtt/room-access';
 import { BrokerControl } from '../src/mqtt/broker-control';
 import { AccessSessions } from '../src/auth/access-sessions';
+import { SessionStateService } from '../src/session/session-state.service';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { makeTicket, mysql } from './support/mysql';
 import { sessionsFor } from './support/sessions';
@@ -17,6 +18,7 @@ type Grant = {
   clientId: string;
   password: string;
   topic: string;
+  sessionTopic: string;
   expiresAt: string;
 };
 const live =
@@ -162,6 +164,87 @@ live('채팅방 구독권 발급·회수 (실제 Mosquitto)', () => {
       .auth(sessions.token(fixture.host.id), { type: 'bearer' })
       .expect(204);
     await expectRevoked(credentials);
+  });
+  it('양측 체크인, 투표 시작과 연장 확정만 별도 토픽에 알리고 개인 투표는 공개하지 않는다', async () => {
+    const { sessionTopic } = await grant();
+    expect(sessionTopic).toBe('couple/' + id + '/session');
+    const events: unknown[] = [];
+    const client = reader!;
+    await client.subscribeAsync(sessionTopic, { qos: 1 });
+    await expect(client.subscribeAsync('couple/+/session')).rejects.toThrow();
+    await expect(
+      client.subscribeAsync('couple/' + (id + 1n) + '/session'),
+    ).rejects.toThrow();
+    await expect(
+      client.publishAsync(sessionTopic, 'denied', { qos: 1 }),
+    ).rejects.toThrow();
+    client.on('message', (topic, payload, packet) => {
+      if (topic === sessionTopic && packet.qos === 1 && !packet.retain)
+        events.push(JSON.parse(payload.toString()));
+    });
+    const host = fixture.host.id,
+      guest = fixture.guests[0].id;
+    const action = (uid: bigint, vote?: string) =>
+      api()
+        .post(room() + (vote ? '/vote' : '/check-in'))
+        .auth(sessions.token(uid), { type: 'bearer' })
+        .send(vote ? { vote } : {})
+        .expect(201);
+    const detail = async () =>
+      (
+        await api()
+          .get(room())
+          .auth(sessions.token(host), { type: 'bearer' })
+          .expect(200)
+      ).body as { passActive: boolean; voteDeadline: string };
+    const expectEvents = async (n: number) => {
+      for (let i = 0; i < 20 && events.length < n; i++) await pause(50);
+      expect(events).toHaveLength(n);
+    };
+    const event = { type: 'SESSION_CHANGED', roomId: String(id) };
+    await db.chatRoom.update({
+      where: { id },
+      data: {
+        sessionState: 'MATCHED',
+        dueAt: new Date(Date.now() + 30000),
+        expiresAt: new Date(Date.now() + 60000),
+      },
+    });
+    await action(host);
+    expect((await detail()).passActive).toBe(false);
+    await action(guest);
+    expect((await detail()).passActive).toBe(true);
+    await expectEvents(1);
+    expect(events[0]).toEqual({
+      ...event,
+      sessionState: 'ACTIVE_DATE',
+      voteDeadline: null,
+    });
+    const expired = new Date(Date.now() - 100);
+    await db.chatRoom.update({
+      where: { id },
+      data: { expiresAt: expired, dueAt: expired },
+    });
+    expect((await detail()).passActive).toBe(false);
+    await app.get(SessionStateService).transition(id, 'EXPIRE');
+    const { voteDeadline } = await detail();
+    await expectEvents(2);
+    expect(events[1]).toEqual({
+      ...event,
+      sessionState: 'ENDING_PROMPT',
+      voteDeadline,
+    });
+    await action(guest, 'EXTEND');
+    await pause(50);
+    expect(events).toHaveLength(2);
+    await action(host, 'EXTEND');
+    await expectEvents(3);
+    expect(events[2]).toEqual({
+      ...event,
+      sessionState: 'EXTENDED',
+      voteDeadline: null,
+    });
+    expect((await detail()).passActive).toBe(false);
   });
   it('관리 연결 장애로 회수에 실패해도 로그아웃한 사람이 새 메시지를 받지 않는다', async () => {
     const credentials = await grant();

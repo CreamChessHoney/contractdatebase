@@ -1,6 +1,7 @@
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { connectAsync, ErrorWithReasonCode, type MqttClient } from 'mqtt';
 import { RoomAccess } from './room-access';
+import type { ChatRoom } from '../generated/prisma/client';
 
 export type ChatMessagePayload = {
   type: 'CHAT_MESSAGE';
@@ -13,6 +14,12 @@ export type ChatMessagePayload = {
   | { msgType: 'SYSTEM' | 'CONTRACT'; senderId: null }
 );
 
+type SessionEvent = {
+  type: 'SESSION_CHANGED';
+  roomId: string;
+  sessionState: 'ACTIVE_DATE' | 'ENDING_PROMPT' | 'EXTENDED';
+  voteDeadline: string | null;
+};
 const TIMEOUT_MS = 3000;
 
 @Injectable()
@@ -69,7 +76,35 @@ export class MqttService implements OnModuleDestroy {
     ) {
       throw new Error('Room mismatch');
     }
-    const topic = this.topicFor(payload.roomId);
+    return this.send(this.topicFor(payload.roomId), payload);
+  }
+
+  async publishSession({
+    id,
+    sessionState,
+    dueAt,
+  }: Pick<ChatRoom, 'id' | 'sessionState' | 'dueAt'>) {
+    if (
+      !process.env.MQTT_ADMIN_PASSWORD ||
+      (sessionState !== 'ACTIVE_DATE' &&
+        sessionState !== 'ENDING_PROMPT' &&
+        sessionState !== 'EXTENDED')
+    )
+      return;
+    // Never include an individual's vote, check-in, or profile.
+    return this.send('couple/' + id + '/session', {
+      type: 'SESSION_CHANGED',
+      roomId: String(id),
+      sessionState,
+      voteDeadline:
+        sessionState === 'ENDING_PROMPT' && dueAt ? dueAt.toISOString() : null,
+    });
+  }
+
+  private async send(
+    topic: string,
+    payload: ChatMessagePayload | SessionEvent,
+  ) {
     const pending = this.connect();
     const client = await pending;
     await this.access?.beforePublish(BigInt(payload.roomId));

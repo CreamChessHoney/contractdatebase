@@ -3,6 +3,7 @@ import { Queue } from 'bullmq';
 import type { ChatRoom, SessionState } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { RoomAccess } from '../mqtt/room-access';
+import { MqttService } from '../mqtt/mqtt.service';
 import { PURGE_LEAD, runAt } from './time';
 
 export type TimerData = { id: string; state: SessionState; deadline: number };
@@ -33,6 +34,7 @@ export class SessionQueue implements BeforeApplicationShutdown {
   constructor(
     private readonly db: PrismaService,
     private readonly access?: RoomAccess,
+    private readonly mqtt?: MqttService,
   ) {
     this.queue = this.connect();
   }
@@ -123,7 +125,13 @@ export class SessionQueue implements BeforeApplicationShutdown {
       const room = await this.db.chatRoom.findUnique({ where: { id }, select });
       if (room?.sessionState === 'CLOSED' || room?.sessionState === 'NO_SHOW')
         await this.access?.revoke({ roomId: id });
-      if (room) await this.enqueue(room);
+      if (!room) return;
+      await Promise.all([
+        this.enqueue(room),
+        this.mqtt
+          ?.publishSession(room)
+          .catch(() => this.logger.warn(`세션 ${id} 변경 알림 발행 실패`)),
+      ]);
     } catch {
       this.logger.warn(`세션 ${id} 예약 실패. DB 기한으로 복구합니다`);
     }

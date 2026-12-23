@@ -120,6 +120,8 @@ mysql('세션 조회와 메시지 전송', () => {
     expect(await get(host.id, false)).toMatchObject({
       hasCheckedIn: true,
       hasVoted: false,
+      passActive: false,
+      checkInOpensAt: new Date(deadline.getTime() - 50 * 60_000).toISOString(),
       checkInDeadline: deadline.toISOString(),
       voteDeadline: null,
     });

@@ -10,6 +10,7 @@ import type { ChatMessage, Prisma } from '../generated/prisma/client';
 import { MqttService } from '../mqtt/mqtt.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { SessionStateService } from '../session/session-state.service';
+import { CHECK_IN_WINDOW } from '../session/time';
 
 const profile = {
   select: {
@@ -50,12 +51,20 @@ function assertMessageDeadline({ sessionState, dueAt, expiresAt }: Room) {
 function serializeRoom(room: Room, userId: bigint) {
   const { host, guest, id, ticketId, applicationId } = room;
   const partner = host.id === userId ? guest : host;
+  const checkInDeadline = room.sessionState === 'MATCHED' ? room.dueAt : null;
   return {
     sessionState: room.sessionState,
+    passActive:
+      room.sessionState === 'ACTIVE_DATE' &&
+      !!room.expiresAt &&
+      room.expiresAt.getTime() > Date.now(),
     hasCheckedIn:
       (userId === host.id ? room.hostCheckedAt : room.guestCheckedAt) !== null,
     hasVoted: (userId === host.id ? room.hostVote : room.guestVote) !== 'NONE',
-    checkInDeadline: room.sessionState === 'MATCHED' ? room.dueAt : null,
+    checkInOpensAt: checkInDeadline
+      ? new Date(checkInDeadline.getTime() - CHECK_IN_WINDOW)
+      : null,
+    checkInDeadline,
     voteDeadline: room.sessionState === 'ENDING_PROMPT' ? room.dueAt : null,
     contractCode: room.contractCode,
     expiresAt: room.expiresAt,
