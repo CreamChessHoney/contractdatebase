@@ -40,6 +40,13 @@ export function lastExpiredEventDate(track: Track, now: number) {
   return date;
 }
 
+// A canceled PRE_CHAT has no start time dependency, even for legacy ranges.
+export function eventEnd(date: Date, track: Track) {
+  const end = new Date(date);
+  end.setUTCHours(END_HOUR[track] - 9, 0, 0, 0);
+  return end;
+}
+
 // eventDate is a MySQL DATE. Convert the wall time at UTC+09 independently of the host TZ.
 export function times(date: Date, range: string, track: Track) {
   const match =
@@ -53,7 +60,7 @@ export function times(date: Date, range: string, track: Track) {
   );
   const start = Number(match[1]) * 60 + Number(match[2]);
   const end = Number(match[3]) * 60 + Number(match[4]);
-  const expiresAt = new Date(midnight + END_HOUR[track] * 60 * MINUTE);
+  const expiresAt = eventEnd(date, track);
   const dueAt = new Date(midnight + start * MINUTE + CHECK_IN_GRACE);
   if (start >= end || dueAt >= expiresAt)
     throw new BadRequestException('약속 시각을 확인해 주세요');
